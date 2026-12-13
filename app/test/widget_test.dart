@@ -1,0 +1,278 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pinlink/automation_page.dart';
+import 'package:pinlink/controller.dart';
+import 'package:pinlink/controls_page.dart';
+import 'package:pinlink/main.dart';
+import 'package:pinlink/model.dart';
+import 'support/simulated.dart';
+
+void main() {
+  testWidgets('widget pin options offer compatible unconfigured pins', (
+    tester,
+  ) async {
+    final board = SimulatedBoard();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WidgetEditor(board.config, Manifest(testManifest), null),
+      ),
+    );
+    await tester.tap(find.text('Pin'));
+    await tester.pumpAndSettle();
+    expect(find.text('GPIO 23'), findsOneWidget);
+    expect(find.text('GPIO 18 · Set up digital output'), findsOneWidget);
+    expect(find.textContaining('GPIO 34'), findsNothing);
+  });
+
+  testWidgets(
+    'all destinations render with empty state and denied scan gets a retry action',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(500, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final board = SimulatedBoard()..prepareError = 'BLE permission denied';
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            transportProvider.overrideWithValue(board),
+            storageProvider.overrideWithValue(MemoryStore()),
+          ],
+          child: const PinLinkApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('PinLink'), findsOneWidget);
+      await tester.tap(find.text('Scan nearby'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('BLE permission denied'), findsOneWidget);
+      expect(find.text('Open system settings'), findsOneWidget);
+      for (final entry in {
+        Icons.dashboard_outlined:
+            'Select a remembered controller or connect to configure controls.',
+        Icons.memory:
+            'Connect and verify a controller to load its GPIO manifest.',
+        Icons.account_tree_outlined:
+            'Connect and verify a controller to configure automation.',
+        Icons.settings_outlined:
+            'Select a remembered controller or connect to one.',
+      }.entries) {
+        await tester.tap(find.byIcon(entry.key).last);
+        await tester.pumpAndSettle();
+        expect(find.text(entry.value), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets('cached dashboard displays stale status and disables writes', (
+    tester,
+  ) async {
+    final board = SimulatedBoard();
+    final store = MemoryStore();
+    await store.save(testId, {
+      'name': 'Saved lab board',
+      'platform': 'sim',
+      'manifest': testManifest,
+      'snapshot': board.snapshot,
+      'layout': [
+        {'label': 'Lab LED', 'kind': 'toggle', 'pin': 23},
+      ],
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          transportProvider.overrideWithValue(board),
+          storageProvider.overrideWithValue(store),
+        ],
+        child: const PinLinkApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saved lab board'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.dashboard_outlined).last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('readings are stale'), findsOneWidget);
+    expect(find.text('Lab LED'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).onChanged,
+      isNull,
+    );
+  });
+
+  testWidgets(
+    'rule builder stages compatible GPIOs with a rule and applies them together',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(720, 940));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final board = SimulatedBoard();
+      final store = MemoryStore();
+      final c = Controller(board, store);
+      addTearDown(c.dispose);
+      await tester.runAsync(() => c.connect('sim'));
+      expect(c.ready, isTrue);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ListenableBuilder(
+            listenable: c,
+            builder: (_, _) => Scaffold(body: AutomationPage(c)),
+          ),
+        ),
+      );
+      await tester.tap(find.text('New rule'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Rule name'),
+        'Extra GPIOs',
+      );
+      final inputPicker = find.ancestor(
+        of: find.text('Input pin'),
+        matching: find.byType(DropdownButtonFormField<int>),
+      );
+      await tester.tap(inputPicker);
+      await tester.pumpAndSettle();
+      expect(find.text('GPIO 19'), findsWidgets);
+      expect(find.text('GPIO 21 · Set up digital input'), findsOneWidget);
+      expect(find.text('GPIO 23 · Set up digital input'), findsNothing);
+      await tester.tap(find.text('GPIO 18 · Set up digital input'));
+      await tester.pumpAndSettle();
+
+      final scroll = find.byType(Scrollable).first;
+      final outputPicker = find.ancestor(
+        of: find.text('Output pin'),
+        matching: find.byType(DropdownButtonFormField<int>),
+      );
+      await tester.scrollUntilVisible(outputPicker, 250, scrollable: scroll);
+      await Scrollable.ensureVisible(
+        tester.element(outputPicker),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(outputPicker);
+      await tester.pumpAndSettle();
+      expect(find.text('GPIO 23'), findsWidgets);
+      expect(find.text('GPIO 18 · Set up digital output'), findsNothing);
+      expect(find.text('GPIO 34 · Set up digital output'), findsNothing);
+      expect(find.text('GPIO 2 · Set up digital output'), findsNothing);
+      await tester.tap(find.text('GPIO 21 · Set up digital output'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Save to draft'),
+        250,
+        scrollable: scroll,
+      );
+      await tester.tap(find.text('Save to draft'));
+      await tester.pumpAndSettle();
+
+      expect(pinIn(c.draft, 18)?['mode'], 'input');
+      expect(pinIn(c.draft, 21)?['disconnectPolicy'], 'safe');
+      final draft = (await store.device(testId))?['draft'];
+      expect(pinIn(draft, 21)?['mode'], 'output');
+      expect(pinIn(board.config, 18), isNull);
+      expect(pinIn(board.config, 21), isNull);
+      await tester.runAsync(() => c.apply());
+      expect(pinIn(board.config, 18)?['mode'], 'input');
+      expect(pinIn(board.config, 21)?['mode'], 'output');
+      final saved = (board.config['rules'] as List).single;
+      expect(saved['when']['pin'], 18);
+      expect(saved['then'][0]['pin'], 21);
+    },
+  );
+
+  testWidgets('rule builder offers Bluetooth actions without a GPIO target', (
+    tester,
+  ) async {
+    final board = SimulatedBoard();
+    final c = Controller(board, MemoryStore());
+    addTearDown(c.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RuleEditor(
+          c: c,
+          config: board.config,
+          manifest: Manifest({...testManifest, 'phoneActions': true}),
+          original: templateRule(
+            1,
+            board.config,
+            'Light threshold controls output',
+          ),
+        ),
+      ),
+    );
+    final operation = find.ancestor(
+      of: find.text('Operation'),
+      matching: find.byType(DropdownButtonFormField<String>),
+    );
+    await tester.scrollUntilVisible(
+      operation,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(operation), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(operation);
+    await tester.pumpAndSettle();
+    expect(find.text('Disconnect Bluetooth'), findsOneWidget);
+    await tester.tap(find.text('Reconnect remembered phone'));
+    await tester.pumpAndSettle();
+    expect(find.text('Output pin'), findsNothing);
+    expect(
+      find.textContaining('First pairing still uses the touch electrode'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'rule builder renders a composed template and saves the visual rule',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(720, 940));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final board = SimulatedBoard(), store = MemoryStore();
+      final c = Controller(board, store);
+      addTearDown(c.dispose);
+      final rule = templateRule(1, board.config, 'Analog hysteresis ON/OFF');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  final saved = await Navigator.push<RuleEditResult>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => RuleEditor(
+                        c: c,
+                        config: board.config,
+                        manifest: Manifest(testManifest),
+                        original: rule,
+                      ),
+                    ),
+                  );
+                  if (context.mounted && saved != null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Saved ${saved.rule['name']}')),
+                    );
+                  }
+                },
+                child: const Text('Open builder'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open builder'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rule builder'), findsOneWidget);
+      expect(find.text('At or above'), findsOneWidget);
+      final scroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('Save to draft'),
+        250,
+        scrollable: scroll,
+      );
+      expect(find.textContaining('ELSE set GPIO 23 LOW'), findsOneWidget);
+      await tester.tap(find.text('Save to draft'));
+      await tester.pumpAndSettle();
+      expect(find.text('Saved Analog hysteresis ON/OFF'), findsOneWidget);
+    },
+  );
+}

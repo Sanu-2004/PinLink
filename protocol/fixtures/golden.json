@@ -1,0 +1,18 @@
+{
+  "service": "7aa50001-4de9-475a-a214-29e28b20551d",
+  "identity": "7aa50002-4de9-475a-a214-29e28b20551d",
+  "command": "7aa50003-4de9-475a-a214-29e28b20551d",
+  "events": "7aa50004-4de9-475a-a214-29e28b20551d",
+  "marker": "PL1",
+  "ping": "{\"v\":1,\"id\":7,\"op\":\"ping\",\"payload\":{}}",
+  "frame": "a107002700000004007b2276223a312c22696422",
+  "auth": {
+    "deviceId": "372e7d029b694b0a9e210d389cc7ebcb",
+    "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "clientNonce": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "serverNonce": "abababababababababababababababababababababababababababababababab",
+    "serverProof": "661daf9abcf8d1e7a38522aec7109bace20f7c6c267cc3d9688714ce4a4ab5e0",
+    "pingTag": "efd2b33d2058e6a2221618eb1fabdbfe54679e2fb747a6bfe95cc0195f9d9714"
+  },
+  "buttonRule": {"id":1,"name":"Button to LED","enabled":true,"priority":0,"when":{"pin":19,"test":"high"},"then":[{"type":"set","pin":23,"value":1}],"else":[{"type":"set","pin":23,"value":0}]}
+}

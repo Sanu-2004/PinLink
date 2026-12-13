@@ -1,0 +1,48 @@
+name: PinLink CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.11'
+      - run: python -m pip install platformio==6.1.19
+      - run: pio run -d firmware
+      - run: CC=cc bash scripts/firmware-host.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinlink-esp32
+          path: |
+            firmware/.pio/build/esp32/firmware.bin
+            firmware/.pio/build/esp32/bootloader.bin
+            firmware/.pio/build/esp32/partitions.bin
+  android:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.10'
+          channel: stable
+      - run: sdkmanager "platform-tools" "platforms;android-33" "platforms;android-34" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+      - run: flutter pub get --enforce-lockfile
+      - run: dart format --output=none --set-exit-if-changed lib test integration_test
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinlink-android
+          path: app/build/app/outputs/flutter-apk/app-debug.apk

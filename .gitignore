@@ -1,0 +1,12 @@
+.tooling/
+artifacts/
+.vscode/settings.json
+firmware/.pio/
+firmware/sdkconfig.esp32
+firmware/sdkconfig.old
+app/.dart_tool/
+app/build/
+app/.flutter-plugins-dependencies
+app/android/local.properties
+app/android/.gradle/
+app/ios/Pods/

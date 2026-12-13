@@ -1,0 +1,802 @@
+#include "device.h"
+#include "wire.h"
+#include "bootloader_random.h"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "driver/touch_pad.h"
+#include "driver/uart.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/task.h"
+#include "mbedtls/md.h"
+#include "nvs_flash.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+PlCore pl_core;
+QueueHandle_t pl_requests;
+char pl_device_id[33], pl_device_name[13], pl_boot_id[17];
+uint8_t pl_radio_address[6];
+static uint8_t secret[32], owner[7];
+static uint8_t sessionKey[32];
+enum { RESET_FACTORY = 1, RESET_BLUETOOTH = 2 };
+static bool owned;
+static uint8_t resetPending;
+static nvs_handle_t identity;
+static adc_oneshot_unit_handle_t adc;
+static adc_cali_handle_t calibration;
+static int8_t pwmSlots[PL_PINS];
+static bool pwmRoutes[PL_PINS];
+static char *lastReply;
+static uint16_t lastId;
+static uint32_t generation, eventSeq, historySent, lastChanged;
+static uint64_t heartbeat, authAfter, authDeadline;
+static unsigned authFailures;
+static bool challenge, authenticated, inputEvents, ruleEvents;
+static char nonceClient[65], nonceServer[65];
+static PlRule simulatedRule;
+static PlSample simulatedInputs[PL_PINS], simulatedPrevious[PL_PINS];
+static const char *tag = "PinLink";
+
+#ifndef PL_ONBOARD_LED_ACTIVE_LEVEL
+#define PL_ONBOARD_LED_ACTIVE_LEVEL 1
+#endif
+_Static_assert(PL_ONBOARD_LED_ACTIVE_LEVEL >= -1 && PL_ONBOARD_LED_ACTIVE_LEVEL <= 1,
+               "Set onboard LED active level to 0, 1 or -1 (disabled)");
+static const gpio_num_t onboardLed = GPIO_NUM_2;
+enum { onboardLedMs = 2000 };
+
+static bool has_onboard_led(void) {
+    return PL_ONBOARD_LED_ACTIVE_LEVEL >= 0 && PL_TOUCH_GPIO != onboardLed &&
+           PL_STATUS_GPIO != onboardLed;
+}
+
+static void release_onboard_led(void) {
+    (void)gpio_set_direction(onboardLed,GPIO_MODE_DISABLE);
+    (void)gpio_set_pull_mode(onboardLed,GPIO_FLOATING);
+}
+
+static const char *test_onboard_led(const cJSON *payload,cJSON **result,uint64_t now,
+                                    uint64_t *until) {
+    if (!has_onboard_led()) return "INVALID_MODE";
+    if (payload->child) return "INVALID_PAYLOAD";
+    if (*until || pl_core.critical) return "BUSY";
+    const int level = PL_ONBOARD_LED_ACTIVE_LEVEL;
+    if (gpio_set_pull_mode(onboardLed,GPIO_FLOATING) != ESP_OK ||
+        gpio_set_level(onboardLed,level) != ESP_OK ||
+        gpio_set_direction(onboardLed,GPIO_MODE_INPUT_OUTPUT) != ESP_OK ||
+        gpio_get_level(onboardLed) != level) {
+        release_onboard_led();
+        return "HARDWARE_ERROR";
+    }
+    *until = now+onboardLedMs;
+    *result = cJSON_CreateObject();
+    cJSON_AddNumberToObject(*result,"pin",onboardLed);
+    cJSON_AddNumberToObject(*result,"level",level);
+    cJSON_AddNumberToObject(*result,"durationMs",onboardLedMs);
+    return NULL;
+}
+
+uint64_t pl_now(void) { return esp_timer_get_time()/1000; }
+
+static int adc_channel(int pin) {
+    switch (pin) {
+    case 36: return ADC_CHANNEL_0;
+    case 39: return ADC_CHANNEL_3;
+    case 32: return ADC_CHANNEL_4;
+    case 33: return ADC_CHANNEL_5;
+    case 34: return ADC_CHANNEL_6;
+    case 35: return ADC_CHANNEL_7;
+    default: return -1;
+    }
+}
+
+static bool hw_configure(void *ctx, int pin, const PlPin *p) {
+    (void)ctx;
+    if (pwmSlots[pin] >= 0) {
+        if (pwmRoutes[pin]) (void)ledc_stop(LEDC_LOW_SPEED_MODE,pwmSlots[pin],0);
+        pwmSlots[pin] = -1;
+        pwmRoutes[pin] = false;
+    }
+    if (gpio_reset_pin(pin) != ESP_OK || gpio_set_pull_mode(pin,GPIO_FLOATING) != ESP_OK)
+        return false;
+    if (p->mode == ADC) {
+        adc_oneshot_chan_cfg_t setup = {.atten=ADC_ATTEN_DB_12,.bitwidth=ADC_BITWIDTH_12};
+        return adc && adc_oneshot_config_channel(adc,adc_channel(pin),&setup) == ESP_OK;
+    }
+    if (p->mode == INPUT) {
+        return gpio_set_direction(pin,GPIO_MODE_INPUT) == ESP_OK &&
+               (!p->pull || gpio_set_pull_mode(pin,p->pull == PULL_UP ? GPIO_PULLUP_ONLY :
+                                                                     GPIO_PULLDOWN_ONLY) == ESP_OK);
+    }
+    if (p->mode == PWM) {
+        unsigned used = 0;
+        for (int i = 0; i < PL_PINS; ++i) if (pwmSlots[i] >= 0) used |= 1u << pwmSlots[i];
+        for (int slot = 0; slot < 4; ++slot) {
+            if (used & (1u<<slot)) continue;
+            ledc_timer_config_t setup = {.speed_mode=LEDC_LOW_SPEED_MODE,.duty_resolution=p->resolution,
+                .timer_num=slot,.freq_hz=p->frequency,.clk_cfg=LEDC_USE_APB_CLK};
+            if (ledc_timer_config(&setup) != ESP_OK) return false;
+            pwmSlots[pin] = slot;
+            return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool hw_write(void *ctx, int pin, const PlPin *p, int value) {
+    (void)ctx;
+    if (value < 0) {
+        if (pwmRoutes[pin]) {
+            if (ledc_stop(LEDC_LOW_SPEED_MODE,pwmSlots[pin],0) != ESP_OK ||
+                gpio_reset_pin(pin) != ESP_OK) return false;
+            pwmRoutes[pin] = false;
+        }
+        return gpio_set_pull_mode(pin,GPIO_FLOATING) == ESP_OK &&
+               gpio_set_direction(pin,GPIO_MODE_DISABLE) == ESP_OK;
+    }
+    if (p->mode == OUTPUT)
+        return gpio_set_level(pin,value != p->invert) == ESP_OK &&
+               gpio_set_direction(pin,GPIO_MODE_OUTPUT) == ESP_OK;
+    const int slot = pwmSlots[pin];
+    if (slot < 0) return false;
+    uint32_t duty = ((1u << p->resolution)*(uint32_t)value+500)/1000;
+    if (!pwmRoutes[pin]) {
+        ledc_channel_config_t setup = {.gpio_num=pin,.speed_mode=LEDC_LOW_SPEED_MODE,.channel=slot,
+            .intr_type=LEDC_INTR_DISABLE,.timer_sel=slot,.duty=duty,.flags.output_invert=p->invert};
+        if (ledc_channel_config(&setup) != ESP_OK) return false;
+        pwmRoutes[pin] = true;
+        return true;
+    }
+    return ledc_set_duty(LEDC_LOW_SPEED_MODE,slot,duty) == ESP_OK &&
+           ledc_update_duty(LEDC_LOW_SPEED_MODE,slot) == ESP_OK;
+}
+
+static bool hw_read(void *ctx, int pin, const PlPin *p, int *raw, int *mv) {
+    (void)ctx;
+    if (p->mode == INPUT) {
+        *raw = gpio_get_level(pin);
+        return true;
+    }
+    if (!adc || adc_oneshot_read(adc,adc_channel(pin),raw) != ESP_OK) return false;
+    if (calibration && adc_cali_raw_to_voltage(calibration,*raw,mv) != ESP_OK) *mv = -1;
+    return true;
+}
+static void init_gpio(void) {
+    const adc_oneshot_unit_init_cfg_t unit = {.unit_id=ADC_UNIT_1};
+    if (adc_oneshot_new_unit(&unit,&adc) == ESP_OK) {
+        adc_cali_line_fitting_efuse_val_t efuse;
+        const adc_cali_line_fitting_config_t cfg = {.unit_id=ADC_UNIT_1,.atten=ADC_ATTEN_DB_12,
+                                                   .bitwidth=ADC_BITWIDTH_12,.default_vref=0};
+        if (adc_cali_scheme_line_fitting_check_efuse(&efuse) == ESP_OK &&
+            efuse != ADC_CALI_LINE_FITTING_EFUSE_VAL_DEFAULT_VREF)
+            (void)adc_cali_create_scheme_line_fitting(&cfg,&calibration);
+    }
+    memset(pwmSlots,-1,sizeof pwmSlots);
+    for (int pin = 0; pin < PL_PINS; ++pin) {
+        pl_core.caps[pin] = pl_capability(pin,calibration != NULL);
+        if (!adc) pl_core.caps[pin].adc = false;
+    }
+    pl_core.io = (PlIo){hw_configure,hw_write,hw_read,NULL};
+}
+
+static bool load_identity(void) {
+    uint8_t id[16], boot[8];
+    size_t size = sizeof id;
+    if (nvs_open("identity",NVS_READWRITE,&identity) != ESP_OK) return false;
+    const esp_err_t legacyKey = nvs_erase_key(identity,"key");
+    if (legacyKey != ESP_ERR_NVS_NOT_FOUND &&
+        (legacyKey != ESP_OK || nvs_commit(identity) != ESP_OK)) return false;
+    if (nvs_get_u8(identity,"reset_pending",&resetPending) != ESP_OK) resetPending = 0;
+    if (nvs_get_blob(identity,"id",id,&size) != ESP_OK || size != sizeof id) {
+        esp_fill_random(id,sizeof id);
+        if (nvs_set_blob(identity,"id",id,sizeof id) != ESP_OK || nvs_commit(identity) != ESP_OK)
+            return false;
+    }
+    size = sizeof pl_radio_address;
+    if (nvs_get_blob(identity,"radio",pl_radio_address,&size) != ESP_OK ||
+        size != sizeof pl_radio_address || (pl_radio_address[5] & 0xc0) != 0xc0 ||
+        (pl_radio_address[0] & 3) != 1) {
+        esp_fill_random(pl_radio_address,sizeof pl_radio_address);
+        // Random static address. Ensure the random bits contain a zero and a one.
+        pl_radio_address[0] = (pl_radio_address[0] & 0xfc) | 1;
+        pl_radio_address[5] |= 0xc0;
+        if (nvs_set_blob(identity,"radio",pl_radio_address,sizeof pl_radio_address) != ESP_OK ||
+            nvs_commit(identity) != ESP_OK) return false;
+    }
+    pl_hex(pl_device_id,id,sizeof id);
+    snprintf(pl_device_name,sizeof pl_device_name,"PinLink-%.4s",pl_device_id);
+    esp_fill_random(boot,sizeof boot);
+    pl_hex(pl_boot_id,boot,sizeof boot);
+    size = sizeof owner;
+    owned = nvs_get_blob(identity,"owner",owner,&size) == ESP_OK && size == sizeof owner;
+    if (owned) pl_ble_owner(owner);
+    return true;
+}
+
+static bool derive(uint8_t digest[32], const char *role) {
+    char message[192];
+    snprintf(message,sizeof message,"PL1|%s|%s|%s|%s",role,pl_device_id,nonceClient,nonceServer);
+    return mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),secret,sizeof secret,
+                           (const uint8_t *)message,strlen(message),digest) == 0;
+}
+
+static bool proof(char out[65], const char *role) {
+    uint8_t digest[32];
+    if (!derive(digest,role)) return false;
+    pl_hex(out,digest,32);
+    return true;
+}
+
+static bool constant_equal(const char *expected,const char *value) {
+    uint8_t decoded[32];
+    if (!pl_unhex(decoded,value,sizeof decoded)) return false;
+    unsigned diff = 0;
+    for (unsigned i = 0; i < 64; ++i) diff |= (uint8_t)expected[i] ^ (uint8_t)value[i];
+    return diff == 0;
+}
+
+static const char macField[] = ",\"mac\":\"";
+#define MAC_SUFFIX (sizeof macField - 1 + 64 + 2)
+static bool signing_tag(char tagHex[65], const char *direction, const char *text, size_t prefix) {
+    mbedtls_md_context_t ctx;
+    uint8_t tagBytes[32];
+    mbedtls_md_init(&ctx);
+    const bool ok = !mbedtls_md_setup(&ctx,mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),1) &&
+        !mbedtls_md_hmac_starts(&ctx,sessionKey,sizeof sessionKey) &&
+        !mbedtls_md_hmac_update(&ctx,(const uint8_t *)direction,strlen(direction)) &&
+        !mbedtls_md_hmac_update(&ctx,(const uint8_t *)text,prefix) &&
+        !mbedtls_md_hmac_update(&ctx,(const uint8_t *)"}",1) &&
+        !mbedtls_md_hmac_finish(&ctx,tagBytes);
+    mbedtls_md_free(&ctx);
+    if (ok) pl_hex(tagHex,tagBytes,sizeof tagBytes);
+    return ok;
+}
+
+static bool signed_command(const char *text) {
+    const size_t length = strlen(text);
+    if (length <= MAC_SUFFIX) return false;
+    const size_t prefix = length-MAC_SUFFIX;
+    const char *suffix = text+prefix;
+    if (memcmp(suffix,macField,sizeof macField-1) || strcmp(text+length-2,"\"}")) return false;
+    char supplied[65], expected[65];
+    memcpy(supplied,suffix+sizeof macField-1,64);
+    supplied[64] = 0;
+    return signing_tag(expected,"request|",text,prefix) && constant_equal(expected,supplied);
+}
+
+static char *signed_reply(char *text) {
+    if (!text) return NULL;
+    const size_t prefix = strlen(text)-1;
+    char tagHex[65];
+    if (prefix+MAC_SUFFIX > PL_MESSAGE || !signing_tag(tagHex,"reply|",text,prefix)) {
+        free(text);
+        return NULL;
+    }
+    char *signedText = realloc(text,prefix+MAC_SUFFIX+1);
+    if (!signedText) {
+        free(text);
+        return NULL;
+    }
+    snprintf(signedText+prefix,MAC_SUFFIX+1,"%s%s\"}",macField,tagHex);
+    return signedText;
+}
+
+static cJSON *caps_json(void) {
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddStringToObject(out,"board","ESP32 DevKit V1 / WROOM-32");
+    cJSON_AddBoolToObject(out,"phoneTriggers",true);
+    cJSON_AddBoolToObject(out,"phoneActions",true);
+    if (has_onboard_led()) cJSON_AddNumberToObject(out,"onboardLedPin",onboardLed);
+    cJSON_AddNumberToObject(out,"maxRules",PL_RULES);
+    cJSON_AddNumberToObject(out,"maxActions",PL_ACTIONS);
+    cJSON_AddNumberToObject(out,"maxTimers",PL_TIMERS);
+    cJSON_AddNumberToObject(out,"maxDepth",4);
+    cJSON_AddNumberToObject(out,"maxLeaves",16);
+    cJSON_AddNumberToObject(out,"maxNodes",PL_NODES);
+    cJSON_AddNumberToObject(out,"maxPwm",4);
+    cJSON_AddNumberToObject(out,"maxConfigBytes",PL_CONFIG_BYTES);
+    cJSON_AddNumberToObject(out,"maxPulseMs",PL_PULSE_MAX);
+    cJSON_AddNumberToObject(out,"historyCapacity",PL_HISTORY);
+    cJSON *pins = cJSON_AddArrayToObject(out,"pins");
+    for (int i = 0; i < PL_PINS; ++i) {
+        const PlCapability *cap = &pl_core.caps[i];
+        cJSON *pin = cJSON_CreateObject();
+        cJSON_AddItemToArray(pins,pin);
+        cJSON_AddNumberToObject(pin,"pin",i);
+        if (cap->reason) cJSON_AddStringToObject(pin,"reason",cap->reason);
+        else {
+            cJSON_AddBoolToObject(pin,"input",cap->input);
+            cJSON_AddBoolToObject(pin,"output",cap->output);
+            cJSON_AddBoolToObject(pin,"pull",cap->pull);
+            cJSON_AddBoolToObject(pin,"adc",cap->adc);
+            cJSON_AddBoolToObject(pin,"mv",cap->mv);
+        }
+    }
+    return out;
+}
+
+static cJSON *state_json(uint64_t now) {
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddStringToObject(out,"bootId",pl_boot_id);
+    cJSON_AddNumberToObject(out,"timeMs",now);
+    cJSON_AddBoolToObject(out,"fault",pl_core.critical);
+    cJSON *pins = cJSON_AddArrayToObject(out,"pins");
+    for (int i = 0; i < PL_PINS; ++i) {
+        const PlPin *p = &pl_core.config.pins[i];
+        if (!p->mode) continue;
+        cJSON *pin = cJSON_CreateObject();
+        cJSON_AddItemToArray(pins,pin);
+        cJSON_AddNumberToObject(pin,"pin",i);
+        if (p->mode == OUTPUT || p->mode == PWM) {
+            const PlOutput *o = &pl_core.outputs[i];
+            cJSON_AddNumberToObject(pin,"value",o->value);
+            cJSON_AddBoolToObject(pin,"fault",o->fault || (pl_core.inhibited & (UINT64_C(1)<<i)));
+            cJSON_AddBoolToObject(pin,"owned",(pl_core.owned & (UINT64_C(1)<<i)) != 0);
+            cJSON_AddNumberToObject(pin,"overrideMs",o->overrideUntil > now ? o->overrideUntil-now : 0);
+        } else {
+            const PlSample *s = &pl_core.samples[i];
+            if (s->valid) {
+                cJSON_AddNumberToObject(pin,"value",s->value);
+                if (p->mode == ADC && s->mv >= 0) cJSON_AddNumberToObject(pin,"mV",s->mv);
+            }
+            cJSON_AddBoolToObject(pin,"valid",s->valid);
+        }
+    }
+    return out;
+}
+
+static cJSON *rule_status(uint64_t now) {
+    cJSON *out = cJSON_CreateObject(), *rules = cJSON_AddArrayToObject(out,"rules");
+    cJSON_AddStringToObject(out,"bootId",pl_boot_id);
+    for (unsigned i = 0; i < pl_core.config.count; ++i) {
+        const PlRule *r = &pl_core.config.rules[i];
+        const PlRuleState *s = &pl_core.rules[i];
+        cJSON *rule = cJSON_CreateObject();
+        cJSON_AddItemToArray(rules,rule);
+        unsigned pending = 0;
+        for (unsigned j = 0; j < PL_TIMERS; ++j)
+            if (pl_core.timers[j].used && pl_core.timers[j].rule == i) pending++;
+        cJSON_AddNumberToObject(rule,"id",r->id);
+        cJSON_AddStringToObject(rule,"status",!r->enabled ? "disabled" : pl_core.critical ? "fault" :
+                                !s->healthy ? "waiting for inputs" : pending ? "pending" :
+                                s->coolUntil > now ? "cooldown" : "armed");
+        cJSON_AddNumberToObject(rule,"pending",pending);
+        if (s->last) cJSON_AddNumberToObject(rule,"lastMs",s->last);
+    }
+    return out;
+}
+
+static cJSON *history_json(uint32_t after) {
+    static const char *outcomes[] = {"fired","applied","suppressed","cancelled","fault","overflow","restored"};
+    cJSON *out = cJSON_CreateObject(), *entries = cJSON_AddArrayToObject(out,"entries");
+    cJSON_AddStringToObject(out,"bootId",pl_boot_id);
+    const uint32_t last = pl_core.historySeq;
+    const uint32_t first = last > PL_HISTORY ? last-PL_HISTORY+1 : 1;
+    cJSON_AddNumberToObject(out,"last",last);
+    cJSON_AddBoolToObject(out,"gap",after < first-1 || after > last);
+    if (after > last) after = 0;
+    for (uint32_t seq = after >= first ? after+1 : first; seq && seq <= last; ++seq) {
+        const PlHistory *entry = &pl_core.history[(seq-1)%PL_HISTORY];
+        cJSON *row = cJSON_CreateObject();
+        cJSON_AddItemToArray(entries,row);
+        cJSON_AddNumberToObject(row,"seq",seq);
+        cJSON_AddNumberToObject(row,"ruleId",entry->rule);
+        cJSON_AddNumberToObject(row,"timeMs",entry->time);
+        cJSON_AddStringToObject(row,"outcome",outcomes[entry->outcome]);
+        cJSON_AddStringToObject(row,"reason",entry->reason);
+        if (entry->pin >= 0) {
+            cJSON_AddNumberToObject(row,"pin",entry->pin);
+            cJSON_AddNumberToObject(row,"value",entry->value);
+        }
+        cJSON *samples = cJSON_AddObjectToObject(row,"inputs");
+        for (unsigned pin = 0; pin < PL_PINS; ++pin) {
+            if (!(entry->sampledPins & (UINT64_C(1)<<pin))) continue;
+            char number[5];
+            snprintf(number,sizeof number,"%u",pin);
+            cJSON_AddNumberToObject(samples,number,entry->input[pin]);
+        }
+    }
+    return out;
+}
+
+static const char *simulation_samples(const cJSON *values, PlSample *samples) {
+    memset(samples,0,sizeof(PlSample)*PL_PINS);
+    const cJSON *value;
+    if (!cJSON_IsArray(values)) return "INVALID_PAYLOAD";
+    cJSON_ArrayForEach(value,values) {
+        int pin, raw, mv;
+        if (!pl_int(value,"pin",0,39,-1,&pin) || samples[pin].valid ||
+            !pl_int(value,"value",0,4095,-1,&raw) || !pl_int(value,"mV",-1,3300,-1,&mv))
+            return "INVALID_PAYLOAD";
+        if ((pl_core.config.pins[pin].mode == INPUT && raw > 1) ||
+            (pl_core.config.pins[pin].mode != INPUT && pl_core.config.pins[pin].mode != ADC))
+            return "INVALID_MODE";
+        samples[pin] = (PlSample){.valid=true,.value=raw,.raw=raw,.mv=mv};
+    }
+    return NULL;
+}
+
+static const char *simulate(const cJSON *payload, cJSON **result) {
+    PlRule *r = &simulatedRule;
+    memset(r,0,sizeof *r);
+    if (!pl_rule_json(pl_field(payload,"rule"),r)) return "INVALID_PAYLOAD";
+    r->enabled = true;
+    PlError error = pl_validate_rule(&pl_core.config,pl_core.caps,r);
+    if (error != PL_OK) return pl_error(error);
+    const cJSON *previous = pl_field(payload,"previous");
+    const char *problem = simulation_samples(pl_field(payload,"inputs"),simulatedInputs);
+    if (!problem && previous) problem = simulation_samples(previous,simulatedPrevious);
+    if (problem) return problem;
+    bool valid, edge, matched = pl_simulate(r,previous ? simulatedPrevious : NULL,simulatedInputs,&valid,&edge);
+    *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(*result,"simulated",true);
+    cJSON_AddBoolToObject(*result,"valid",valid);
+    cJSON_AddBoolToObject(*result,"matched",matched);
+    cJSON_AddBoolToObject(*result,"edge",edge);
+    return NULL;
+}
+
+static const char *authorise(const char *op, const cJSON *payload, cJSON **result, uint64_t now) {
+    uint8_t peer[7];
+    bool enrollment;
+    if (!pl_ble_peer(generation,peer,&enrollment) ||
+        (owned ? memcmp(owner,peer,sizeof owner) != 0 : !enrollment)) return "UNAUTHORIZED";
+    if (now < authAfter && (!challenge || strcmp(op,"authenticate"))) return "BUSY";
+    if (!strcmp(op,"hello")) {
+        uint8_t decoded[32];
+        const char *client = pl_string(payload,"clientNonce");
+        challenge = false;
+        if (!pl_unhex(decoded,client,sizeof decoded)) return "INVALID_PAYLOAD";
+        memcpy(nonceClient,client,sizeof nonceClient);
+        esp_fill_random(decoded,sizeof decoded);
+        pl_hex(nonceServer,decoded,sizeof decoded);
+        esp_fill_random(secret,sizeof secret);
+        char serverProof[65];
+        if (!proof(serverProof,"server")) return "BUSY";
+        *result = cJSON_CreateObject();
+        cJSON_AddStringToObject(*result,"deviceId",pl_device_id);
+        cJSON_AddStringToObject(*result,"serverNonce",nonceServer);
+        cJSON_AddStringToObject(*result,"proof",serverProof);
+        pl_hex(serverProof,secret,sizeof secret);
+        cJSON_AddStringToObject(*result,"sessionSeed",serverProof);
+        explicit_bzero(serverProof,sizeof serverProof);
+        challenge = true;
+        authDeadline = now + 15000;
+        authAfter = now + 250;
+        return NULL;
+    }
+    if (!challenge || now > authDeadline) return "UNAUTHORIZED";
+    challenge = false;
+    char expected[65];
+    if (!proof(expected,"client")) return "BUSY";
+    if (!constant_equal(expected,pl_string(payload,"proof"))) {
+        if (authFailures < 5) authFailures++;
+        authAfter = now + (1000u << authFailures);
+        return "UNAUTHORIZED";
+    }
+    if (!derive(sessionKey,"session")) return "BUSY";
+    explicit_bzero(secret,sizeof secret);
+    if (!owned) {
+        if (nvs_set_blob(identity,"owner",peer,sizeof peer) != ESP_OK ||
+            nvs_commit(identity) != ESP_OK) return "STORAGE_ERROR";
+        memcpy(owner,peer,sizeof owner);
+        owned = true;
+        pl_ble_owner(owner);
+    }
+    authenticated = true;
+    authFailures = 0;
+    pl_connect(&pl_core,true,now);
+    pl_ble_ready(generation);
+    *result = cJSON_CreateObject();
+    cJSON_AddStringToObject(*result,"deviceId",pl_device_id);
+    return NULL;
+}
+
+static bool mark_reset(uint8_t kind) {
+    if (nvs_set_u8(identity,"reset_pending",kind) != ESP_OK || nvs_commit(identity) != ESP_OK)
+        return false;
+    resetPending = kind;
+    return true;
+}
+
+static const char *command(const char *op, const cJSON *payload, cJSON **result, uint64_t now,
+                           uint64_t *ledUntil,uint64_t *resetAt) {
+    if (*resetAt) return "BUSY";
+    if (!strcmp(op,"hello") || !strcmp(op,"authenticate"))
+        return authenticated ? "BUSY" : authorise(op,payload,result,now);
+    if (!authenticated) return "UNAUTHORIZED";
+    if (!strcmp(op,"factory_reset")) {
+        if (payload->child) return "INVALID_PAYLOAD";
+        if (!mark_reset(RESET_FACTORY)) return "STORAGE_ERROR";
+        pl_critical(&pl_core);
+        *resetAt = now+2000;
+        return NULL;
+    }
+    if (!strcmp(op,"test_onboard_led")) return test_onboard_led(payload,result,now,ledUntil);
+    if (!strcmp(op,"get_capabilities")) *result = caps_json();
+    else if (!strcmp(op,"get_config")) *result = pl_snapshot();
+    else if (!strcmp(op,"get_state")) *result = state_json(now);
+    else if (!strcmp(op,"get_rule_status")) *result = rule_status(now);
+    else if (!strcmp(op,"get_rule_history")) {
+        int after;
+        if (!pl_int(payload,"after",0,INT32_MAX,0,&after)) return "INVALID_PAYLOAD";
+        *result = history_json(after);
+    } else if (!strcmp(op,"simulate_rule")) return simulate(payload,result);
+    else if (!strcmp(op,"apply_config")) {
+        const char *epoch = pl_string(payload,"epoch");
+        const cJSON *revision = pl_field(payload,"revision");
+        if (!epoch || !cJSON_IsNumber(revision) ||
+            !(revision->valuedouble >= 0 && revision->valuedouble <= 9007199254740991.0))
+            return "INVALID_PAYLOAD";
+        const uint64_t expected = (uint64_t)revision->valuedouble;
+        if ((double)expected != revision->valuedouble) return "INVALID_PAYLOAD";
+        PlError error = pl_commit(pl_field(payload,"config"),epoch,expected);
+        if (error != PL_OK) return pl_error(error);
+        pl_ble_policy(pl_core.config.reconnect);
+        *result = pl_snapshot();
+    } else if (!strcmp(op,"manual_override")) {
+        int pin, ms;
+        if (!pl_int(payload,"pin",0,39,-1,&pin) || !pl_int(payload,"durationMs",0,PL_WAIT_MAX,-1,&ms))
+            return "INVALID_PAYLOAD";
+        PlError error = pl_override(&pl_core,pin,ms,now);
+        if (error != PL_OK) return pl_error(error);
+        *result = state_json(now);
+    } else if (!strcmp(op,"subscribe_inputs")) inputEvents = true;
+    else if (!strcmp(op,"unsubscribe_inputs")) inputEvents = false;
+    else if (!strcmp(op,"subscribe_rule_events")) {
+        if (!pl_bool(payload,"enabled",true,&ruleEvents)) return "INVALID_PAYLOAD";
+        historySent = pl_core.historySeq;
+    } else if (!strcmp(op,"get_info")) {
+        *result = cJSON_CreateObject();
+        cJSON_AddStringToObject(*result,"firmware","1.0.0");
+        cJSON_AddStringToObject(*result,"name",pl_device_name);
+        cJSON_AddStringToObject(*result,"deviceId",pl_device_id);
+        cJSON_AddStringToObject(*result,"state",pl_ble_state());
+    } else if (strcmp(op,"ping")) {
+        const char *type = !strcmp(op,"set_output") ? "set" : !strcmp(op,"set_outputs") ? "group" :
+                           !strcmp(op,"set_pwm") ? "pwm" : !strcmp(op,"pulse") ? "pulse" : NULL;
+        if (!type) return "INVALID_PAYLOAD";
+        cJSON *action = cJSON_Duplicate(payload,true);
+        cJSON_DeleteItemFromObjectCaseSensitive(action,"type");
+        cJSON_AddStringToObject(action,"type",type);
+        PlAction a = {0};
+        bool valid = pl_action_json(action,&a);
+        cJSON_Delete(action);
+        if (!valid) return "INVALID_PAYLOAD";
+        PlError error = pl_manual(&pl_core,&a,now);
+        if (error != PL_OK) return pl_error(error);
+        *result = state_json(now);
+    }
+    return NULL;
+}
+
+static void response(PlMessage *request, uint64_t now,uint64_t *ledUntil,uint64_t *resetAt) {
+    if (!request->generation || request->generation != generation ||
+        request->generation != pl_ble_session()) return;
+    const PlRequestOrder order = pl_request_order(lastId,request->id);
+    const bool signedSession = authenticated;
+    const bool authRetry = order == REQUEST_DUPLICATE && lastReply && !strstr(lastReply,macField);
+    if (signedSession && !authRetry && !signed_command(request->json)) return;
+    if (order == REQUEST_DUPLICATE && lastReply) {
+        (void)pl_ble_send((PlMessage){generation,lastId,strdup(lastReply)});
+        return;
+    }
+    cJSON *root = pl_parse(request->json,strlen(request->json)), *result = NULL;
+    const char *op = pl_string(root,"op"), *error = NULL;
+    const cJSON *payload = pl_field(root,"payload");
+    int id, version;
+    if (order != REQUEST_NEXT) error = "INVALID_PAYLOAD";
+    else if (!pl_int(root,"v",1,65535,0,&version) || version != 1) error = "UNSUPPORTED_VERSION";
+    else if (!pl_int(root,"id",1,65535,0,&id) || id != request->id ||
+             !op || !cJSON_IsObject(payload)) error = "INVALID_PAYLOAD";
+    else error = command(op,payload,&result,now,ledUntil,resetAt);
+    cJSON_Delete(root);
+    cJSON *reply = cJSON_CreateObject();
+    cJSON_AddNumberToObject(reply,"v",1);
+    cJSON_AddNumberToObject(reply,"id",request->id);
+    cJSON_AddBoolToObject(reply,"ok",!error);
+    if (error) {
+        cJSON_Delete(result);
+        cJSON *detail = cJSON_AddObjectToObject(reply,"error");
+        cJSON_AddStringToObject(detail,"code",error);
+        cJSON_AddStringToObject(detail,"message",error);
+        if (!strcmp(error,"REVISION_CONFLICT")) {
+            cJSON_AddStringToObject(detail,"epoch",pl_version.epoch);
+            cJSON_AddNumberToObject(detail,"revision",pl_version.revision);
+        }
+    } else cJSON_AddItemToObject(reply,"result",result ? result : cJSON_CreateObject());
+    char *text = cJSON_PrintUnformatted(reply);
+    cJSON_Delete(reply);
+    if (signedSession) text = signed_reply(text);
+    if (order == REQUEST_NEXT) {
+        lastId = request->id;
+        free(lastReply);
+        lastReply = text ? strdup(text) : NULL;
+    }
+    (void)pl_ble_send((PlMessage){generation,request->id,text});
+}
+
+static bool send_event(const char *name,cJSON *data) {
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddNumberToObject(json,"v",1);
+    cJSON_AddNumberToObject(json,"id",0);
+    cJSON_AddStringToObject(json,"event",name);
+    cJSON_AddNumberToObject(json,"seq",++eventSeq);
+    cJSON_AddItemToObject(json,"data",data);
+    char *text = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    return pl_ble_send((PlMessage){generation,0,signed_reply(text)});
+}
+
+static void process_connection(uint64_t now) {
+    uint32_t current = pl_ble_session();
+    if (current == generation) return;
+    generation = current;
+    lastId = 0;
+    free(lastReply);
+    lastReply = NULL;
+    eventSeq = lastChanged = 0;
+    challenge = authenticated = inputEvents = ruleEvents = false;
+    explicit_bzero(sessionKey,sizeof sessionKey);
+    explicit_bzero(secret,sizeof secret);
+    pl_connect(&pl_core,false,now);
+}
+
+static void reset_device(uint8_t kind) {
+    if (has_onboard_led()) release_onboard_led();
+    ESP_LOGW(tag,"Reset confirmed. Applying safe states.");
+    pl_critical(&pl_core);
+    if (!resetPending) ESP_ERROR_CHECK(mark_reset(kind) ? ESP_OK : ESP_FAIL);
+    pl_ble_disconnect(pl_ble_session());
+    ESP_ERROR_CHECK(pl_ble_clear_bonds() ? ESP_OK : ESP_FAIL);
+    const char *keys[] = {"owner","key","id","radio"};
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
+        if (i == 2 && kind == RESET_BLUETOOTH) continue;
+        const esp_err_t error = nvs_erase_key(identity,keys[i]);
+        if (error != ESP_ERR_NVS_NOT_FOUND) ESP_ERROR_CHECK(error);
+    }
+    if (kind == RESET_FACTORY) ESP_ERROR_CHECK(pl_reset_config() ? ESP_OK : ESP_FAIL);
+    ESP_ERROR_CHECK(nvs_set_u8(identity,"pair_next",kind == RESET_BLUETOOTH));
+    ESP_ERROR_CHECK(nvs_commit(identity));
+    ESP_ERROR_CHECK(nvs_erase_key(identity,"reset_pending"));
+    ESP_ERROR_CHECK(nvs_commit(identity));
+    esp_restart();
+}
+
+static const int touchPins[] = {4,0,2,15,13,12,14,27,33,32};
+#define STATUS_PIN_ALLOWED(pin) ((pin)==18 || (pin)==19 || (pin)==21 || (pin)==22 || \
+                                 (pin)==23 || (pin)==25 || (pin)==26 || (pin)==32 || (pin)==33)
+_Static_assert(PL_STATUS_GPIO == -1 ||
+               (STATUS_PIN_ALLOWED(PL_STATUS_GPIO) && PL_STATUS_GPIO != PL_TOUCH_GPIO),
+               "Status LED must use a safe output candidate distinct from the touch pin");
+_Static_assert(PL_TOUCH_GPIO == 4 || PL_TOUCH_GPIO == 13 || PL_TOUCH_GPIO == 14 ||
+               PL_TOUCH_GPIO == 27 || PL_TOUCH_GPIO == 32 || PL_TOUCH_GPIO == 33,
+               "Touch electrode must use a non-strapping touch pad on the original ESP32");
+static int touchChannel = -1;
+static uint64_t touchNext, touchChanged, touchDown;
+static unsigned baseline, calibrationSamples;
+static bool touchCandidate, pressed;
+static void touch_led(bool enabled) {
+    if (PL_STATUS_GPIO >= 0) (void)gpio_set_level(PL_STATUS_GPIO,enabled);
+}
+static void init_touch(void) {
+    for (unsigned i = 0; i < sizeof touchPins/sizeof touchPins[0]; ++i)
+        if (PL_TOUCH_GPIO == touchPins[i] && pl_capability(touchPins[i],false).reason)
+            touchChannel = i;
+    if (PL_STATUS_GPIO >= 0) {
+        (void)gpio_set_direction(PL_STATUS_GPIO,GPIO_MODE_OUTPUT);
+        touch_led(false);
+    }
+    if (touchChannel >= 0 && (touch_pad_init() != ESP_OK ||
+        touch_pad_config(touchChannel,0) != ESP_OK)) touchChannel = -1;
+    if (touchChannel < 0) ESP_LOGE(tag,"Touch initialization failed. Pairing disabled.");
+}
+
+static void touch_tick(uint64_t now) {
+    if (touchChannel < 0 || now < touchNext) return;
+    touchNext = now + 20;
+    uint16_t sample;
+    if (touch_pad_read(touchChannel,&sample) != ESP_OK || !sample) return;
+    if (calibrationSamples < 80) {
+        baseline = (baseline*calibrationSamples+sample)/(calibrationSamples+1);
+        calibrationSamples++;
+        return;
+    }
+    bool candidate = sample * 100u < baseline * (touchCandidate ? 88u : 77u);
+    if (!candidate && !pressed) baseline = (baseline*63u+sample+32u)/64u;
+    if (candidate != touchCandidate) { touchCandidate = candidate; touchChanged = now; }
+    if (candidate != pressed && now-touchChanged >= 80) {
+        pressed = candidate;
+        if (pressed) touchDown = now;
+        else {
+            const uint64_t duration = now-touchDown;
+            if (!resetPending && duration >= 6000) reset_device(RESET_BLUETOOTH);
+            else if (!resetPending && duration >= 1000) pl_ble_window(true);
+        }
+    }
+}
+
+static void serial_tick(uint64_t now) {
+    (void)now;
+    static char line[80];
+    static unsigned used;
+    static bool overflow;
+    uint8_t chunk[24];
+    int count = uart_read_bytes(UART_NUM_0,chunk,sizeof chunk,0);
+    for (int i = 0; i < count; ++i) {
+        char c = chunk[i];
+        if (c == '\n' || c == '\r') {
+            if (!overflow && used) {
+                line[used] = 0;
+                if (!strcmp(line,"STATUS")) ESP_LOGI(tag,"%s %s",pl_device_name,pl_ble_state());
+            }
+            explicit_bzero(line,sizeof line);
+            overflow = false; used = 0;
+        } else if (used < sizeof line-1) line[used++] = c;
+        else overflow = true;
+    }
+}
+
+void app_main(void) {
+    pl_json_init();
+    ESP_ERROR_CHECK(nvs_flash_init());
+    bootloader_random_enable();
+    const bool identityReady = load_identity();
+    bootloader_random_disable();
+    ESP_ERROR_CHECK(identityReady ? ESP_OK : ESP_FAIL);
+    init_gpio();
+    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0,512,0,0,NULL,0));
+    init_touch();
+    pl_requests = xQueueCreate(2,sizeof(PlMessage));
+    ESP_ERROR_CHECK(pl_requests && pl_ble_init() ? ESP_OK : ESP_FAIL);
+    if (resetPending) reset_device(resetPending);
+    ESP_ERROR_CHECK(pl_load_config() ? ESP_OK : ESP_FAIL);
+    pl_ble_policy(pl_core.config.reconnect);
+    uint8_t pairNext = 0;
+    if (nvs_get_u8(identity,"pair_next",&pairNext) == ESP_OK && pairNext) {
+        ESP_ERROR_CHECK(nvs_set_u8(identity,"pair_next",0));
+        ESP_ERROR_CHECK(nvs_commit(identity));
+        pl_ble_window(true);
+    }
+    uint64_t nextTick = 0, ledUntil = 0, resetAt = 0;
+    for (;;) {
+        uint64_t now = pl_now();
+        if (resetAt && now >= resetAt) reset_device(RESET_FACTORY);
+        process_connection(now);
+        if (now >= nextTick) {
+            pl_tick(&pl_core,now);
+            if (!pl_core.critical && pl_core.linkAction) {
+                pl_ble_rule_action(pl_core.linkAction);
+                pl_core.linkAction = 0;
+            }
+            nextTick = now+5;
+        }
+        if (ledUntil && (now >= ledUntil || !authenticated || pl_core.critical ||
+                         generation != pl_ble_session())) {
+            release_onboard_led();
+            ledUntil = 0;
+        }
+        touch_tick(now);
+        serial_tick(now);
+        PlMessage message;
+        if (xQueueReceive(pl_requests,&message,0) == pdTRUE) {
+            response(&message,now,&ledUntil,&resetAt);
+            free(message.json);
+        }
+        if (authenticated && now >= heartbeat) {
+            heartbeat = now+500;
+            if (inputEvents && !send_event("state",state_json(now))) lastChanged++;
+            if (ruleEvents && historySent != pl_core.historySeq &&
+                send_event("rules",history_json(historySent))) historySent = pl_core.historySeq;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
