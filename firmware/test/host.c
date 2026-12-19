@@ -341,6 +341,7 @@ static void guard_sequence_and_dry_run(void) {
 }
 
 #include "clock_state.h"
+#include "touch_state.h"
 #include "rtc_codec.h"
 #include "sensor_codec.h"
 int main(void) {
@@ -592,6 +593,18 @@ int main(void) {
     }
     assert(pl_bme_compensate(trim,humidity,rawData,&measured));
     assert(measured.values[TEMPERATURE]==251 && measured.values[PRESSURE]==10065);
+    PlTouch touch={0};
+    for (unsigned t=0;t<1600;t+=20) assert(!pl_touch_sample(&touch,t,1000));
+    assert(touch.count==80 && touch.baseline==1000);
+    for (unsigned t=1600;t<2600;t+=20) assert(!pl_touch_sample(&touch,t,t<1700?700:830));
+    for (unsigned t=2600;t<2680;t+=20) assert(!pl_touch_sample(&touch,t,1000));
+    assert(pl_touch_sample(&touch,2680,1000)==1000);
+    for (unsigned t=2700;t<3100;t+=20) assert(!pl_touch_sample(&touch,t,700));
+    for (unsigned t=9500;t<9800;t+=20) assert(!pl_touch_sample(&touch,t,1000));
+    for (unsigned t=9800;t<15800;t+=20) assert(!pl_touch_sample(&touch,t,700));
+    for (unsigned t=15800;t<15880;t+=20) assert(!pl_touch_sample(&touch,t,1000));
+    assert(pl_touch_sample(&touch,15880,1000)==6000);
+    assert(!pl_touch_sample(&touch,15900,0) && touch.waitRelease);
     recovery();
     puts("PinLink host checks passed (simulated GPIO, monotonic clock and NVS).");
     return 0;

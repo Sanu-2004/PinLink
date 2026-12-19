@@ -153,6 +153,35 @@ old system bond in Android or iOS Bluetooth settings and scan again.
 Factory reset is separate and destructive. Existing Just Works relay and
 physical NVS risks remain. See [architecture](architecture.md).
 
+## Hands-free checks on a configured board
+
+Use the original ESP32 USB serial port at 115200 baud with newline-terminated
+commands. Keep DTR and RTS deasserted to avoid unintended reboot.
+
+- `STATUS` reports the public device name and BLE lifecycle.
+- `HEALTH` reports the touch GPIO, calibration completion, recent successful
+  sample, free heap, largest block and main and sensor stack watermarks in
+  bytes. It is limited to one report per second. A valid sample does not
+  demonstrate physical press detection.
+- `OWNER RECONNECT` can request one bounded, non-enrollment advertising
+  window per boot while idle. It requires existing ownership and the
+  automatic reconnect policy. It does not replace touch for enrollment,
+  bypass authentication, reset bonds or change pin configuration. A person
+  with USB access can cause this brief radio exposure. The shared BLE state
+  label PAIRING_ADVERTISING also covers owner-only advertising.
+
+GPIO27 remains the default touch electrode. The controller calibrates on
+80 samples at 20 ms intervals and debounces press and release for 80 ms.
+Invalid samples or gaps over 100 ms interrupt a gesture. After calibration
+the controller then requires release before another press can start.
+Use the existing one-second pairing and six-second recovery procedures.
+Do not hold the electrode during calibration.
+
+For Android, verify the APK certificate before an in-place upgrade. A different
+signing key requires a separate application ID for testing. Separate installs
+do not share SQLite data, app settings or the owner's protected credentials.
+Never uninstall the owner app to resolve a signature mismatch.
+
 ## Pending physical acceptance
 
 - [ ] Measure free heap, largest block, task watermarks and deadline latency with six active sensors and BLE.

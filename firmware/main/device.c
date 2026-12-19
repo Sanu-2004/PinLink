@@ -1030,9 +1030,9 @@ _Static_assert(PL_TOUCH_GPIO == 4 || PL_TOUCH_GPIO == 13 || PL_TOUCH_GPIO == 14 
                PL_TOUCH_GPIO == 27 || PL_TOUCH_GPIO == 32 || PL_TOUCH_GPIO == 33,
                "Touch electrode must use a non-strapping touch pad on the original ESP32");
 static int touchChannel = -1;
-static uint64_t touchNext, touchChanged, touchDown;
-static unsigned baseline, calibrationSamples;
-static bool touchCandidate, pressed;
+#include "touch_state.h"
+static uint64_t touchNext;
+static PlTouch electrode;
 static void touch_led(bool enabled) {
     if (PL_STATUS_GPIO >= 0) (void)gpio_set_level(PL_STATUS_GPIO,enabled);
 }
@@ -1052,31 +1052,19 @@ static void init_touch(void) {
 static void touch_tick(uint64_t now) {
     if (touchChannel < 0 || now < touchNext) return;
     touchNext = now + 20;
-    uint16_t sample;
-    if (touch_pad_read(touchChannel,&sample) != ESP_OK || !sample) return;
-    if (calibrationSamples < 80) {
-        baseline = (baseline*calibrationSamples+sample)/(calibrationSamples+1);
-        calibrationSamples++;
-        return;
-    }
-    bool candidate = sample * 100u < baseline * (touchCandidate ? 88u : 77u);
-    if (!candidate && !pressed) baseline = (baseline*63u+sample+32u)/64u;
-    if (candidate != touchCandidate) { touchCandidate = candidate; touchChanged = now; }
-    if (candidate != pressed && now-touchChanged >= 80) {
-        pressed = candidate;
-        if (pressed) touchDown = now;
-        else {
-            const uint64_t duration = now-touchDown;
-            const bool confirmed = authenticated && generation == pl_ble_session() &&
-                pl_transfer_confirmed(transferArmed,touchDown,now);
-            if (!resetPending && (confirmed || duration >= 6000)) reset_device(RESET_BLUETOOTH);
-            else if (!resetPending && duration >= 1000) pl_ble_window(true);
-        }
-    }
+    uint16_t sample=0;
+    if (touch_pad_read(touchChannel,&sample) != ESP_OK) sample=0;
+    uint64_t duration=pl_touch_sample(&electrode,now,sample);
+    if (!duration || resetPending) return;
+    bool confirmed = authenticated && generation == pl_ble_session() &&
+        pl_transfer_confirmed(transferArmed,electrode.down,now);
+    if (confirmed || duration >= 6000) reset_device(RESET_BLUETOOTH);
+    else if (duration >= 1000) pl_ble_window(true);
 }
 
 static void serial_tick(uint64_t now) {
-    (void)now;
+    static uint64_t nextHealth;
+    static bool requested;
     static char line[80];
     static unsigned used;
     static bool overflow;
@@ -1088,6 +1076,22 @@ static void serial_tick(uint64_t now) {
             if (!overflow && used) {
                 line[used] = 0;
                 if (!strcmp(line,"STATUS")) ESP_LOGI(tag,"%s %s",pl_device_name,pl_ble_state());
+                // At most one bounded, non-enrollment window per boot.
+                if (!strcmp(line,"OWNER RECONNECT") && !requested && owned &&
+                    pl_core.config.reconnect && !authenticated && !resetPending &&
+                    !strcmp(pl_ble_state(),"IDLE")) {
+                    requested=true;
+                    pl_ble_rule_action(BLE_RECONNECT);
+                }
+                if (!strcmp(line,"HEALTH") && now>=nextHealth) {
+                    nextHealth=now+1000;
+                    ESP_LOGI(tag,"HEALTH gpio=%d calibrated=%d touchOK=%d heap=%u largest=%u mainMin=%u sensorMin=%u",
+                        PL_TOUCH_GPIO,electrode.count==80,electrode.last && now-electrode.last<100,
+                        (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                        (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                        (unsigned)uxTaskGetStackHighWaterMark(sensorTask));
+                }
             }
             explicit_bzero(line,sizeof line);
             overflow = false; used = 0;
