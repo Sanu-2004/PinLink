@@ -4,6 +4,11 @@ import 'model.dart';
 import 'ui.dart';
 import 'wire.dart';
 
+List<String> _supportedSensors(Manifest manifest) => [
+  for (final driver in sensorNames.keys)
+    if (manifest.raw['sensorDrivers']?[driver] is List) driver,
+];
+
 class SensorList extends StatelessWidget {
   const SensorList(this.c, {super.key, this.edit = false});
   final Controller c;
@@ -144,7 +149,9 @@ class SensorList extends StatelessWidget {
               );
             },
           ),
-        if (edit && sensors.length < manifest.raw['maxSensors'])
+        if (edit &&
+            _supportedSensors(manifest).isNotEmpty &&
+            sensors.length < (manifest.raw['maxSensors'] ?? 0))
           OutlinedButton.icon(
             onPressed: () => open(null),
             icon: const Icon(Icons.sensors),
@@ -168,20 +175,39 @@ class _SensorEditorState extends State<SensorEditor> {
   final form = GlobalKey<FormState>();
   late final others = sensorsOf(widget.cfg)
     ..removeWhere((s) => s['id'] == widget.original?['id']);
+  late final drivers = _supportedSensors(widget.manifest);
+  Json defaults(String d) {
+    final bus = isBus(d);
+    final shared = others.where((s) => isBus(s['driver'])).firstOrNull;
+    final rtc = widget.cfg['rtc'];
+    final addresses = others.map((s) => s['address']).toSet();
+    return {
+      'driver': d,
+      'address': d == 'bh1750'
+          ? (addresses.contains(35) ? 92 : 35)
+          : d == 'bme280'
+          ? (addresses.contains(118) ? 119 : 118)
+          : 0,
+      'a': bus ? (rtc?['sda'] ?? shared?['a'] ?? 21) : -1,
+      'b': bus
+          ? (rtc?['scl'] ?? shared?['b'] ?? 22)
+          : d == 'hcSr04'
+          ? -1
+          : 0,
+      'intervalMs': 2000,
+    };
+  }
+
   late final Json item = copy(
     widget.original ??
         {
           'id': List.generate(
-            6,
+            widget.manifest.raw['maxSensors'] as int,
             (i) => i + 1,
           ).firstWhere((i) => !others.any((s) => s['id'] == i)),
           'version': 1,
-          'driver': 'dht22',
           'name': '',
-          'intervalMs': 2000,
-          'a': -1,
-          'b': 0,
-          'address': 0,
+          ...defaults(drivers.contains('dht22') ? 'dht22' : drivers.first),
         },
   );
   List<String> errors = [];
@@ -212,24 +238,13 @@ class _SensorEditorState extends State<SensorEditor> {
               d,
               {
                 for (final e in sensorNames.entries)
-                  if (widget.manifest.raw['sensorDrivers'][e.key] != null)
-                    e.key: e.value,
+                  if (drivers.contains(e.key)) e.key: e.value,
               },
               (v) {
                 if (v == null) return;
                 setState(() {
                   item.remove('rom');
-                  item.addAll({
-                    'driver': v,
-                    'address': v == 'bh1750'
-                        ? 35
-                        : v == 'bme280'
-                        ? 118
-                        : 0,
-                    'a': isBus(v) ? 21 : -1,
-                    'b': isBus(v) ? 22 : 0,
-                    'intervalMs': 2000,
-                  });
+                  item.addAll(defaults(v));
                 });
               },
             ),

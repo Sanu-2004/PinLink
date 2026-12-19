@@ -11,6 +11,39 @@ import 'package:pinlink/sensors.dart';
 
 void main() {
   testWidgets(
+    'new sensor uses advertised driver, existing RTC bus and free address',
+    (tester) async {
+      final manifest = Manifest({
+        ...testManifest,
+        'maxSensors': 3,
+        'sensorDrivers': {
+          'bh1750': ['lux'],
+        },
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SensorEditor(
+            {
+              'pins': [],
+              'rules': [],
+              'rtc': {'sda': 18, 'scl': 19},
+              'sensors': [
+                {'id': 1, 'driver': 'bh1750', 'address': 35, 'a': 18, 'b': 19},
+              ],
+            },
+            manifest,
+            null,
+          ),
+        ),
+      );
+      expect(find.text('BH1750'), findsOneWidget);
+      expect(find.text('GPIO 18'), findsOneWidget);
+      expect(find.text('GPIO 19'), findsOneWidget);
+      expect(find.text('0x5C'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'sensor editor presents level conversion guidance and both roles',
     (tester) async {
       final manifest = Manifest({
