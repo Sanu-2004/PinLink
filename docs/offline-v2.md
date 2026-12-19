@@ -120,6 +120,10 @@ UTC is the default zone. Phone-zone adoption requires explicit Android
 confirmation and Apply. Supported zones are UTC, India, US Eastern, US
 Pacific and UK using fixed POSIX rules. No silent travel updates. A local
 window includes the start and excludes the end, including across midnight.
+Closing the window cancels any interval sequence still waiting for its
+first step. A sequence already in progress can finish its remaining steps
+while the clock stays valid. Use a pulse or maximum-on deadline when OFF
+must survive a clock fault or a cancelled sequence.
 Equal endpoints remove clock gating. The next local slot shown in the app
 is a calendar preview, subject to actual clock validity and DST.
 

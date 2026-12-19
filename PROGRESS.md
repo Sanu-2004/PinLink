@@ -149,7 +149,7 @@ Read PINLINK_V2.md for master contract and Phase 1. Read PINLINK_V2_PHASE2.md fo
 ## Current checkpoint
 - Active phase: Phase 1 (unless user explicitly authorizes Phase 2)
 - Baseline commit / branch: 4713032 main
-- Phase 1 release checkpoint: ed3100e on main (local automated gate)
+- Phase 1 release checkpoint: ed3100e plus the window fix recorded below (local automated gate)
 - Phase 1 automated gate: local checks passed, hosted CI unobserved
 - Phase 1 physical acceptance: pending (track separately)
 - Phase 2 authorization: not given in this template; record actual user instruction when received
@@ -258,3 +258,11 @@ b9abe354a630e5e861897d0c9b38629b632a99fd30fa3da3b13686753897e4cc  bootloader.bin
 c955f89b83ac3ac50f78fcee9fe3a80ca2c646bf089a6dd00893ff192ddb5821  pinlink-2.0.0-debug.apk
 72c855bd1ba92bfe40d3a67ac12b9e4b3a72d8d138368c3fe92e987593db0710  pinlink-2.0.0-release-unsigned.apk
 ~~~
+
+### Phase 1 follow-up, 2026-12-19
+
+- firmware/main/automation.c now cancels delayed interval starts at window close. firmware/test/host.c checks the exclusive end and inclusive start across midnight. See docs/offline-v2.md for in-progress sequence behavior.
+- Zig cc C11 host suite with -Wall -Wextra -Werror passed. pio run -d firmware passed, 678617 bytes program flash and 123536 bytes static RAM. python scripts/check-phase1.py passed with 1040 bytes static linker margin. Runtime heap, stack and latency still need a board.
+- app/test/support/simulated.dart and simulated_integration_test.dart cover a dropped reset acknowledgement with disconnect, preserved device record, reauthentication and no automatic replay. dart format checked 18 files unchanged, flutter analyze --no-pub clean, flutter test --no-pub passed all 32. App production code unchanged. The earlier Android integration results and APKs still apply.
+- Verified five SHA-256 entries in artifacts/phase1-2.0.0-window-fix/SHA256SUMS.txt. Updated firmware.bin is 679024 bytes, SHA-256 f8bfb4cdf64d82ca7d954d439432e076ad1e71db307de476e7941d948925975d. Other hashes unchanged.
+- ADB detected an API 36 phone with PinLink installed. No serial port was present. No install, flash, pairing change or reset performed. Next step is the pending low-voltage bench checklist in docs/offline-v2.md with an authorized board. Phase 2 remains out of scope.

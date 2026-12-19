@@ -95,6 +95,28 @@ void main() {
     },
   );
   test(
+    'lost pairing reset ACK keeps credentials and never retries on reconnect',
+    () async {
+      final board = SimulatedBoard(), store = MemoryStore();
+      final controller = Controller(board, store);
+      addTearDown(controller.dispose);
+      await controller.connect('sim');
+      final hash = controller.snapshot!.hash;
+      board.dropAck = true;
+      await expectLater(
+        controller.armPairingReset(),
+        throwsA(predicate((e) => e.toString().contains('Avoid touching'))),
+      );
+      expect(await store.device(testId), isNotNull);
+      board.dropAck = false;
+      await controller.connect('sim');
+      expect(controller.ready, isTrue);
+      expect(controller.snapshot!.hash, hash);
+      expect(board.ops.where((op) => op == 'reset_bluetooth'), hasLength(1));
+      expect(board.ops, isNot(contains('factory_reset')));
+    },
+  );
+  test(
     'factory reset clears the remembered record after the controller accepts',
     () async {
       final board = SimulatedBoard(), store = MemoryStore();

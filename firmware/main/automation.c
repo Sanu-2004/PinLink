@@ -256,6 +256,12 @@ static void queue(PlCore *core, unsigned i, uint64_t now, bool otherwise, bool l
     pl_critical(core);
 }
 
+static bool interval_open(const PlCore *core, const PlNode *trigger) {
+    unsigned from=trigger->high, to=trigger->hysteresis, minute=core->minute;
+    return from == to || (core->clockValid &&
+        (from < to ? minute >= from && minute < to : minute >= from || minute < to));
+}
+
 static uint64_t evaluate_rule(PlCore *core, unsigned i, uint64_t now) {
     const PlRule *r = &core->config.rules[i];
     PlRuleState *s = &core->rules[i];
@@ -289,12 +295,9 @@ static uint64_t evaluate_rule(PlCore *core, unsigned i, uint64_t now) {
     if (trigger->test >= INTERVAL) {
         bool due = false;
         if (trigger->test == INTERVAL) {
-            unsigned from=trigger->high, to=trigger->hysteresis, minute=core->minute;
-            bool allowed = from == to || (core->clockValid &&
-                (from < to ? minute >= from && minute < to : minute >= from || minute < to));
             if (!s->initialized) s->since = now;
             if (now-s->since >= trigger->low*1000u) {
-                due = allowed;
+                due = interval_open(core,trigger);
                 s->since = now;
             }
         } else due = (core->calendarDue & LEAF(i)) != 0;
@@ -421,6 +424,12 @@ void pl_automation_tick(PlCore *core, uint64_t now) {
             (trigger->test == INTERVAL && trigger->high != trigger->hysteresis))) {
             timer->used = false;
             record(core,timer->rule,now,CANCELLED,-1,0,"clock unavailable");
+            continue;
+        }
+        // Gate delayed starts without dropping later steps such as a paired OFF.
+        if (trigger->test == INTERVAL && !timer->index && !interval_open(core,trigger)) {
+            timer->used = false;
+            record(core,timer->rule,now,CANCELLED,-1,0,"window closed");
             continue;
         }
         const bool holds = timer->latched ? (!rule->guard || eval(rule->tree,rule->guard,state->leaves,0))

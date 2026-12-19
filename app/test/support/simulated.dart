@@ -288,6 +288,10 @@ class _SimulatedLink implements WireLink {
       case 'sync_time':
         success({'valid': true, 'utcMs': payload['utcMs']});
       case 'reset_bluetooth':
+        if (board.dropAck) {
+          unawaited(lose());
+          return;
+        }
         success({'confirmSeconds': 30});
       case 'factory_reset':
         success();

@@ -461,6 +461,16 @@ int main(void) {
     pl_tick(c,10000); assert(!levels[23]);
     c->clockValid=true; c->minute=30;
     pl_tick(c,20000); assert(levels[23]);
+    scheduled->delay=1000;
+    start(true);
+    c->clockValid=true; c->minute=59;
+    pl_tick(c,10000); assert(!levels[23] && c->timers[0].used);
+    c->minute=60;
+    pl_tick(c,11000); assert(!levels[23] && !c->timers[0].used);
+    c->minute=1380;
+    pl_tick(c,20000); assert(!levels[23]);
+    pl_tick(c,21000); assert(levels[23]);
+    scheduled->delay=0;
     scheduled->tree[0]=(PlNode){.test=CALENDAR,.pin=127,.low=1080,.end=1};
     start(true);
     c->clockValid=true;
