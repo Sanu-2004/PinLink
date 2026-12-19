@@ -59,6 +59,7 @@ internal object PinLinkRuntime {
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "timeZoneId" -> result.success(java.util.TimeZone.getDefault().id)
                     "state" -> result.success(state(app))
                     "setEnabled" -> {
                         if (call.arguments == true) {

@@ -58,6 +58,11 @@ class Controller extends ChangeNotifier {
   List<Json> layout = [];
   int defaultSafe = 0;
   List<Json> history = [];
+  List<Json> measurementLog = [];
+  final sensorSeries = <String, List<double>>{};
+  final _sampleStamp = <int, int>{};
+  final _saveClock = Stopwatch();
+  bool synchronizingTime = false;
   List<Json> statuses = [];
   final readings = <int, List<int>>{};
   String? deviceId, platformId, name, error, scanError;
@@ -275,10 +280,16 @@ class Controller extends ChangeNotifier {
     live = null;
     updated = null;
     readings.clear();
-    history = [];
+    sensorSeries.clear();
+    _sampleStamp.clear();
+    measurementLog = objects(record['measurements'] ?? []).take(60).toList();
+    _saveClock.reset();
+    history = objects(
+      record['ruleHistory'] ?? [],
+    ).where((r) => r['seq'] is int && r['bootId'] is String).take(100).toList();
     statuses = [];
     historyGap = false;
-    _historyBoot = null;
+    _historyBoot = history.lastOrNull?['bootId'] as String?;
   }
 
   Future<void> connect(
@@ -376,6 +387,12 @@ class Controller extends ChangeNotifier {
       final actual = Snapshot(await commands.request('get_config'));
       final problems = validateConfig(actual.config, capabilities);
       if (problems.isNotEmpty) throw FormatException(problems.join('\n'));
+      if (capabilities.raw['clockVersion'] == 1) {
+        await commands.request('subscribe_time_status');
+        if (actual.config['noPhoneTime'] != true) {
+          await _autoSync(commands);
+        }
+      }
       final state = await commands.request('get_state');
       final info = await commands.request('get_info');
       await commands.request('subscribe_inputs');
@@ -393,6 +410,16 @@ class Controller extends ChangeNotifier {
         'platform': address,
         'name': name,
         'firmware': info['firmware'],
+        if (info['heapFree'] is int)
+          'resources': {
+            for (final k in [
+              'heapFree',
+              'largestBlock',
+              'dispatchStackFreeMin',
+              'sensorStackFreeMin',
+            ])
+              k: info[k],
+          },
         'lastConnectedAt': DateTime.now().millisecondsSinceEpoch,
       });
       if (token != _connectionToken || _ended) return;
@@ -400,6 +427,18 @@ class Controller extends ChangeNotifier {
       _setLive(state);
       _events = commands.events.listen((event) => _event(commands, event));
       stage = LinkStage.ready;
+      if (capabilities.raw['clockVersion'] == 1) {
+        _timeTimer = Timer.periodic(const Duration(hours: 1), (_) {
+          if (_foreground &&
+              ready &&
+              !commandPending &&
+              !applying &&
+              snapshot?.config['noPhoneTime'] != true &&
+              _commands == commands) {
+            unawaited(_autoSync(commands));
+          }
+        });
+      }
       _autoId = id;
       _autoPlatform = address;
       _attempt = 0;
@@ -433,9 +472,63 @@ class Controller extends ChangeNotifier {
     if (state['bootId'] is! String) {
       throw const FormatException('Invalid live state');
     }
-    if (live?['bootId'] != state['bootId']) readings.clear();
+    if (live?['bootId'] != state['bootId'] ||
+        !(_liveExpiry?.isActive ?? false)) {
+      readings.clear();
+      sensorSeries.clear();
+      _sampleStamp.clear();
+    }
+    for (final row in sensorsOf(state)) {
+      final slot = row['id'] as int;
+      if (row['valid'] != true) {
+        sensorSeries.removeWhere((key, _) => key.startsWith('$slot/'));
+        _sampleStamp.remove(slot);
+        continue;
+      }
+      final stamp = (state['timeMs'] as int) - (row['ageMs'] as int);
+      if (_sampleStamp[slot] == stamp) continue;
+      _sampleStamp[slot] = stamp;
+      for (final property in propertyUnits.keys) {
+        if (row[property] case final num value) {
+          final series = sensorSeries.putIfAbsent('$slot/$property', () => []);
+          series.add(value.toDouble());
+          if (series.length > 40) series.removeAt(0);
+        }
+      }
+    }
+    final id = deviceId;
+    if (id != null &&
+        (sensorsOf(state).isNotEmpty || pins.isNotEmpty) &&
+        (!_saveClock.isRunning || _saveClock.elapsed.inSeconds >= 30)) {
+      _saveClock
+        ..reset()
+        ..start();
+      measurementLog = [
+        <String, dynamic>{
+          'received': DateTime.now().toUtc().toIso8601String(),
+          'bootId': state['bootId'],
+          'hash': snapshot?.hash,
+          'sensors': sensorsOf(state),
+          'pins': pins,
+        },
+        ...measurementLog.take(59),
+      ];
+      unawaited(
+        storage.save(id, {'measurements': measurementLog}).catchError((
+          Object e,
+        ) {
+          if (!_ended && id == deviceId) {
+            error = 'Measurement history could not be saved.';
+            notifyListeners();
+          }
+        }),
+      );
+    }
     for (final pin in pins) {
-      if (pin['value'] is! int) continue;
+      if (pin['value'] is! int) {
+        readings.remove(pin['pin']);
+        continue;
+      }
       final value = (pin['mV'] ?? pin['value']) as int;
       final list = readings.putIfAbsent(pin['pin'] as int, () => []);
       list.add(value);
@@ -453,6 +546,10 @@ class Controller extends ChangeNotifier {
       final seq = event['seq'] as int;
       if (seq <= _seq) return;
       final gap = _seq > 0 && seq != _seq + 1;
+      if (gap) {
+        sensorSeries.clear();
+        readings.clear();
+      }
       _seq = seq;
       final data = object(event['data']);
       if (event['event'] == 'state') _setLive(data);
@@ -495,6 +592,17 @@ class Controller extends ChangeNotifier {
         .skip(max(0, keys.length - 100))
         .map((key) => {...merged[key]!, 'bootId': boot})
         .toList();
+    final id = deviceId;
+    if (id != null && !_ended) {
+      unawaited(
+        storage.save(id, {'ruleHistory': history}).catchError((Object e) {
+          if (!_ended && id == deviceId) {
+            error = 'History could not be saved.';
+            notifyListeners();
+          }
+        }),
+      );
+    }
   }
 
   Future<void> refreshHistory() async {
@@ -503,7 +611,9 @@ class Controller extends ChangeNotifier {
     try {
       final status = await commands.request('get_rule_status');
       final data = await commands.request('get_rule_history', {
-        'after': history.lastOrNull?['seq'] ?? 0,
+        'after': _historyBoot == live?['bootId']
+            ? (history.lastOrNull?['seq'] ?? 0)
+            : 0,
       });
       if (commands != _commands || !ready) return;
       statuses = objects(status['rules']);
@@ -591,12 +701,16 @@ class Controller extends ChangeNotifier {
       await _persist();
       try {
         final reply = await commands.request('apply_config', {
+          if (manifest?.raw['configVersion'] == 2) 'configVersion': 2,
           'epoch': base.epoch,
           'revision': base.revision,
           'config': normalizeConfig(config),
         }, timeout);
         if (commands != _commands) return;
         snapshot = Snapshot(reply);
+        sensorSeries.clear();
+        readings.clear();
+        _sampleStamp.clear();
         _clearDraft();
       } catch (_) {
         if (commands != _commands) rethrow;
@@ -684,6 +798,83 @@ class Controller extends ChangeNotifier {
     notifyListeners();
   }
 
+  Timer? _timeTimer;
+  String? timeProblem;
+
+  Future<void> _autoSync(Commands commands) async {
+    try {
+      await _sendTime(commands, false);
+    } catch (e) {
+      if (commands == _commands) {
+        timeProblem = 'Automatic sync failed. $e';
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _sendTime(Commands commands, bool confirm) async {
+    synchronizingTime = true;
+    notifyListeners();
+    try {
+      final watch = Stopwatch()..start();
+      final previous = await commands.request('get_time_status');
+      final rtt = watch.elapsedMilliseconds;
+      if (commands != _commands) return;
+      if (rtt > 4000) throw StateError('Bluetooth latency too high.');
+      final status = await commands.request('sync_time', {
+        'utcMs': DateTime.now().toUtc().millisecondsSinceEpoch + rtt ~/ 2,
+        'uncertaintyMs': rtt + 50,
+        'confirm': confirm && previous['discrepancy'] == true,
+      });
+      if (commands != _commands) return;
+      timeProblem = status['discrepancy'] == true
+          ? 'Large correction. Check phone time before confirming.'
+          : null;
+      if (live != null && ready) live = {...live!, 'clock': status};
+    } finally {
+      if (commands == _commands) {
+        synchronizingTime = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> syncTime(bool confirm) async {
+    final commands = _commands;
+    if (!ready || commands == null || commandPending || applying) return;
+    commandPending = true;
+    notifyListeners();
+    try {
+      await _sendTime(commands, confirm);
+    } finally {
+      commandPending = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> armPairingReset() async {
+    final session = _commands;
+    if (!ready || session == null || manifest?.raw['pairingReset'] != true) {
+      throw StateError('Connect to a compatible controller first.');
+    }
+    _autoId = _autoPlatform = null;
+    _reconnectTimer?.cancel();
+    if (backgroundEnabled || backgroundRunning) {
+      await setBackgroundReconnect(false);
+    }
+    if (backgroundEnabled || backgroundRunning || session != _commands) {
+      throw StateError('Reconnect stopped or unavailable. Check Bluetooth.');
+    }
+    try {
+      final ack = await action('reset_bluetooth', {});
+      if (ack?['confirmSeconds'] != 30) throw StateError('No confirmation');
+    } catch (_) {
+      throw StateError(
+        'Reset request unconfirmed. Avoid touching the electrode for 30 seconds. Reconnect and check ownership before retrying.',
+      );
+    }
+  }
+
   Future<void> factoryReset() async {
     final id = deviceId;
     if (id == null || !ready) return;
@@ -692,6 +883,9 @@ class Controller extends ChangeNotifier {
   }
 
   Future<void> _closeLink() async {
+    _timeTimer?.cancel();
+    synchronizingTime = false;
+    timeProblem = null;
     final commands = _commands;
     final events = _events;
     final disconnect = _disconnect;

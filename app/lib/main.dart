@@ -8,6 +8,7 @@ import 'automation_page.dart';
 import 'controller.dart';
 import 'controls_page.dart';
 import 'pins_page.dart';
+import 'model.dart' show pinIn;
 import 'ui.dart';
 import 'wire.dart';
 
@@ -429,6 +430,31 @@ class SettingsPage extends StatelessWidget {
               'Protocol 1 · firmware ${c.saved.where((s) => s['id'] == c.deviceId).firstOrNull?['firmware'] ?? 'unknown'}',
             ),
           ),
+          if (c.saved
+                  .where((s) => s['id'] == c.deviceId)
+                  .firstOrNull?['resources']
+              case final Json resources)
+            ExpansionTile(
+              title: const Text('Memory at last sync'),
+              children: [
+                ListTile(
+                  title: const Text('Free heap / largest block'),
+                  subtitle: Text(
+                    '${resources["heapFree"]} / ${resources["largestBlock"]} bytes',
+                  ),
+                ),
+                ListTile(
+                  title: const Text(
+                    'Minimum free stack for dispatcher / sensors',
+                  ),
+                  subtitle: Text(
+                    '${resources["dispatchStackFreeMin"]} / ${resources["sensorStackFreeMin"]} bytes',
+                  ),
+                ),
+              ],
+            ),
+          if (selected != null && c.manifest?.raw['clockVersion'] == 1)
+            ClockSettings(c, selected),
           if (selected != null)
             SwitchListTile(
               title: const Text('Reconnect advertising'),
@@ -510,6 +536,46 @@ class SettingsPage extends StatelessWidget {
               }
             },
           ),
+          if (c.manifest?.raw['pairingReset'] == true)
+            ListTile(
+              leading: const Icon(Icons.bluetooth_disabled),
+              title: const Text('Reset Bluetooth pairing'),
+              subtitle: const Text(
+                'Keep pins, rules and dashboard. The system bond may remain.',
+              ),
+              onTap: c.ready && c.liveFresh && !c.commandPending && !c.applying
+                  ? () async {
+                      if (!await confirm(
+                            context,
+                            'Transfer Bluetooth ownership?',
+                            'Disconnect loads first. Background reconnect will stop. A physical touch will revoke the owner and open pairing for 60 seconds. Nearby phones could enroll.',
+                            action: 'Request reset',
+                          ) ||
+                          !context.mounted) {
+                        return;
+                      }
+                      await perform(context, () async {
+                        await c.armPairingReset();
+                        if (!context.mounted) return;
+                        await showDialog<void>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Confirm on the board'),
+                            content: const Text(
+                              'Within 30 seconds, hold the electrode for 1 to 2 seconds and release. Keep this connection open. To cancel, leave the electrode untouched for 30 seconds. After restart, forget the old bond in system Bluetooth settings and scan again. Verify the device and configuration after pairing.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('Close'),
+                              ),
+                            ],
+                          ),
+                        );
+                      });
+                    }
+                  : null,
+            ),
           ListTile(
             leading: const Icon(Icons.restart_alt),
             title: const Text('Factory reset controller'),
@@ -532,6 +598,242 @@ class SettingsPage extends StatelessWidget {
           ),
         ],
         DraftBar(c),
+      ],
+    );
+  }
+}
+
+class ClockSettings extends StatelessWidget {
+  const ClockSettings(this.c, this.settings, {super.key});
+  final Controller c;
+  final Json settings;
+  static const zones = {
+    0: 'UTC',
+    1: 'India',
+    2: 'US Eastern',
+    3: 'United Kingdom',
+    4: 'US Pacific',
+  };
+  @override
+  Widget build(BuildContext context) {
+    final clock = c.liveFresh ? (c.live?['clock'] as Json?) : null;
+    final valid = clock?['valid'] == true;
+    final rtc = settings['rtc'] as Json?;
+    final pins = {
+      for (final p in c.manifest!.pins)
+        if (p.modes.contains('input') &&
+            p.modes.contains('output') &&
+            pinIn(settings, p.pin) == null)
+          p.pin: 'GPIO ${p.pin}',
+    };
+    final correction = clock?['discrepancy'] == true;
+    Future<void> save(String key, Object value) =>
+        perform(context, () => c.saveDraft({...settings, key: value}));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Section('Date & Time'),
+        if (!valid)
+          for (final job in objects(settings['rules']).where(
+            (r) =>
+                r['enabled'] == true &&
+                (r['when']['test'] == 'calendar' ||
+                    (r['when']['test'] == 'interval' &&
+                        r['when']['startMinute'] != r['when']['endMinute'])),
+          ))
+            Text('Paused until valid time: ${job["name"]}'),
+        if (c.manifest?.raw['rtcVersion'] == 1) ...[
+          choice<int>(
+            'Optional RTC at 0x68',
+            rtc?['type'] ?? 0,
+            const {0: 'None', 1: 'DS3231', 2: 'DS1307 with level conversion'},
+            (v) {
+              if (v == null) return;
+              final next = Map<String, dynamic>.from(settings)..remove('rtc');
+              if (v != 0) {
+                next['rtc'] = <String, dynamic>{
+                  'type': v,
+                  'address': 104,
+                  'khz': 100,
+                  'sda': rtc?['sda'] ?? 21,
+                  'scl': rtc?['scl'] ?? 22,
+                };
+              }
+              unawaited(perform(context, () => c.saveDraft(next)));
+            },
+          ),
+          if (rtc != null) ...[
+            const Notice(
+              'Use external pull-ups to 3.3 V. A 5 V bus needs bidirectional level conversion. A valid date cannot prove battery health.',
+            ),
+            for (final role in ['sda', 'scl'])
+              choice<int>(role.toUpperCase(), rtc[role], pins, (v) {
+                if (v != null) unawaited(save('rtc', {...rtc, role: v}));
+              }),
+            choice<int>(
+              'Bus speed',
+              rtc['khz'] ?? 100,
+              {100: '100 kHz', if (rtc['type'] == 1) 400: '400 kHz'},
+              (v) {
+                if (v != null) unawaited(save('rtc', {...rtc, 'khz': v}));
+              },
+            ),
+            Text("Last RTC check: ${clock?['rtc'] ?? 'Apply and test'}"),
+            if (clock?['rtcSampleMs'] case final int stamp)
+              Text(
+                'Sample UTC ${DateTime.fromMillisecondsSinceEpoch(stamp, isUtc: true)}',
+              ),
+            Wrap(
+              children: [
+                for (final op in ['test_rtc', 'write_rtc'])
+                  TextButton(
+                    onPressed:
+                        !c.liveFresh || c.draft != null || c.commandPending
+                        ? null
+                        : () async {
+                            if (op == 'write_rtc' &&
+                                !await confirm(
+                                  context,
+                                  'Write UTC to RTC?',
+                                  'Sync from the phone within one minute first. This replaces the RTC date and time.',
+                                  action: 'Write UTC',
+                                )) {
+                              return;
+                            }
+                            if (context.mounted) {
+                              await perform(context, () async {
+                                await c.action(op, {});
+                              });
+                            }
+                          },
+                    child: Text(
+                      op == 'test_rtc' ? 'Test RTC' : 'Write UTC to RTC',
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+        ListTile(
+          title: Text(
+            c.synchronizingTime
+                ? 'Synchronizing'
+                : (clock?['state'] as String? ?? 'No live clock'),
+          ),
+          subtitle: Text(
+            [
+              if (valid)
+                "${clock?['local']} ${zones[clock?['zone']]} - ${clock?['source']}",
+              if (valid)
+                DateTime.fromMillisecondsSinceEpoch(
+                  clock!['utcMs'] as int,
+                  isUtc: true,
+                ).toIso8601String(),
+              if (!valid) 'Calendar actions paused',
+              if (clock?['ageMs'] != null)
+                "Last sync ${(clock!['ageMs'] as int) ~/ 1000}s ago - estimated +/-${clock['uncertaintyMs']} ms",
+              if (c.timeProblem != null) c.timeProblem!,
+            ].join('\n'),
+          ),
+        ),
+        OutlinedButton(
+          onPressed: !c.ready || c.commandPending || c.applying
+              ? null
+              : () async {
+                  if (correction &&
+                      !await confirm(
+                        context,
+                        'Replace controller time?',
+                        'Phone and board differ by over five minutes. Verify phone UTC ${DateTime.now().toUtc()} before proceeding.',
+                        action: 'Correct time',
+                      )) {
+                    return;
+                  }
+                  if (context.mounted) {
+                    await perform(context, () => c.syncTime(correction));
+                  }
+                },
+          child: Text(
+            correction ? 'Review clock correction' : 'Sync from phone',
+          ),
+        ),
+        SwitchListTile(
+          title: const Text('Automatic Bluetooth time'),
+          subtitle: const Text(
+            'Sync on connection and hourly while open. Apply changes with the configuration draft.',
+          ),
+          value: settings['noPhoneTime'] != true,
+          onChanged: (v) => save('noPhoneTime', !v),
+        ),
+        if (c.background != null)
+          TextButton(
+            onPressed: () => perform(context, () async {
+              final id = await const MethodChannel(
+                'dev.pinlink/background_connection',
+              ).invokeMethod<String>('timeZoneId');
+              final zone = const {
+                'Asia/Kolkata': 1,
+                'Asia/Calcutta': 1,
+                'America/New_York': 2,
+                'Europe/London': 3,
+                'America/Los_Angeles': 4,
+                'Etc/UTC': 0,
+                'UTC': 0,
+              }[id];
+              if (zone == null) {
+                throw StateError(
+                  'Phone zone $id is unavailable. Select a supported timezone.',
+                );
+              }
+              if (context.mounted &&
+                  await confirm(
+                    context,
+                    'Use phone timezone?',
+                    'Schedule in $id. This choice will stay fixed when you travel.',
+                    action: 'Stage change',
+                  ) &&
+                  context.mounted) {
+                await save('zone', zone);
+              }
+            }),
+            child: const Text('Use phone timezone once'),
+          ),
+        choice<int>(
+          'Controller timezone',
+          settings['zone'] as int? ?? 0,
+          zones,
+          (v) async {
+            if (v != null &&
+                await confirm(
+                  context,
+                  'Change timezone?',
+                  'Local schedules will follow ${zones[v]} after Apply.',
+                  action: 'Stage change',
+                ) &&
+                context.mounted) {
+              await save('zone', v);
+            }
+          },
+        ),
+        choice<int>(
+          'Maximum holdover',
+          settings['holdHours'] as int? ?? 24,
+          {
+            for (final h in {
+              1,
+              6,
+              12,
+              24,
+              48,
+              72,
+              settings['holdHours'] as int? ?? 24,
+            })
+              h: '$h hours',
+          },
+          (v) {
+            if (v != null) unawaited(save('holdHours', v));
+          },
+        ),
       ],
     );
   }

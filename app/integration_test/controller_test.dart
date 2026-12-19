@@ -16,6 +16,15 @@ void main() {
       await tester.runAsync(() async {
         await controller.connect('sim');
         expect(controller.ready, isTrue);
+        expect(
+          board.ops,
+          containsAllInOrder([
+            'authenticate',
+            'get_config',
+            'sync_time',
+            'get_state',
+          ]),
+        );
         await controller.saveDraft(configWithRule(board));
         board.dropAck = true;
         await controller.apply(timeout: const Duration(milliseconds: 100));

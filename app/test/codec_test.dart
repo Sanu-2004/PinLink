@@ -9,6 +9,128 @@ import 'package:pinlink/wire.dart';
 import 'support/simulated.dart';
 
 void main() {
+  test(
+    'shared Phase 1 snapshot normalizes without losing safety or schedules',
+    () {
+      final fixture = object(
+        jsonDecode(File('../protocol/fixtures/golden.json').readAsStringSync()),
+      );
+      final config = object(fixture['phase1']);
+      final board = Manifest({
+        ...testManifest,
+        'drivers': <String, dynamic>{
+          'relay': <String, dynamic>{'mode': 'output', 'version': 1},
+        },
+        'maxSensors': 6,
+        'maxOnSeconds': 3600,
+        'sensorDrivers': {
+          'dht22': ['temperature', 'humidity'],
+        },
+      });
+      expect(validateConfig(config, board), isEmpty);
+      expect(jsonEncode(normalizeConfig(config)), jsonEncode(config));
+      final rules = objects(config['rules']);
+      rules.first['when'] = {'test': 'rising', 'pin': 23, 'output': true};
+      expect(
+        validateConfig(config, board),
+        contains('Output rules cannot form a cycle.'),
+      );
+    },
+  );
+
+  test('I2C permits distinct addresses on a common bus', () {
+    final m = Manifest({
+      ...testManifest,
+      'maxSensors': 6,
+      'sensorDrivers': {
+        'bh1750': ['lux'],
+      },
+    });
+    final s = <String, dynamic>{
+      'driver': 'bh1750',
+      'name': 'Light',
+      'address': 35,
+      'a': 19,
+      'b': 23,
+      'intervalMs': 2000,
+      'version': 1,
+      'id': 1,
+    };
+    final t = <String, dynamic>{...s, 'id': 2, 'address': 92};
+    final config = <String, dynamic>{
+      'pins': [],
+      'rules': [],
+      'sensors': [s, t],
+    };
+    expect(validateConfig(config, m), isEmpty);
+    expect(sensorsOf(normalizeConfig(config)), hasLength(2));
+    t['address'] = 35;
+    expect(validateConfig(config, m), isNotEmpty);
+    t['address'] = 92;
+    t['a'] = 18;
+    expect(validateConfig(config, m), isNotEmpty);
+  });
+
+  test('RTC rejects reused pins, incompatible bus speed and reserved pins', () {
+    final board = Manifest({...testManifest, 'rtcVersion': 1});
+    final rtc = <String, dynamic>{'type': 1, 'sda': 19, 'scl': 23, 'khz': 400};
+    final config = <String, dynamic>{'pins': [], 'rules': [], 'rtc': rtc};
+    expect(validateConfig(config, board), isEmpty);
+    rtc['type'] = 2;
+    expect(validateConfig(config, board), isNotEmpty);
+    rtc['khz'] = 100;
+    rtc['scl'] = 19;
+    expect(validateConfig(config, board), isNotEmpty);
+    rtc['scl'] = 27;
+    expect(validateConfig(config, board), isNotEmpty);
+  });
+  test('relay requires compatible capability and bounded ON time', () {
+    final manifest = Manifest({
+      ...testManifest,
+      'maxOnSeconds': 3600,
+      'drivers': <String, dynamic>{
+        'relay': <String, dynamic>{'version': 1, 'mode': 'output'},
+      },
+    });
+    final config = normalizeConfig({
+      'pins': [
+        <String, dynamic>{
+          'pin': 23,
+          'mode': 'output',
+          'driver': 'relay',
+          'driverVersion': 1,
+          'minSwitchMs': 500,
+          'maxOnSeconds': 60,
+          'invert': true,
+        },
+      ],
+      'rules': [],
+    });
+    expect(validateConfig(config, manifest), isEmpty);
+    expect(validateConfig(config, Manifest(testManifest)), isNotEmpty);
+    pinIn(config, 23)!['maxOnSeconds'] = 0;
+    expect(validateConfig(config, manifest), isNotEmpty);
+  });
+  test('time trigger preview and canonical date', () {
+    final date = packDate(DateTime.utc(2028, 2, 29));
+    expect(
+      conditionText({'test': 'calendar', 'minute': 1080, 'date': date}),
+      '2028-02-29 at 18:00',
+    );
+    expect(
+      conditionText({'test': 'high', 'pin': 19, 'not': true}),
+      startsWith('NOT'),
+    );
+    expect(
+      conditionText({
+        'test': 'interval',
+        'seconds': 1800,
+        'startMinute': 1380,
+        'endMinute': 60,
+      }),
+      contains('23:00 to 01:00'),
+    );
+  });
   test('output deadlines require firmware support and safe zero', () {
     final pin = <String, dynamic>{
       'pin': 18,

@@ -53,6 +53,48 @@ Json configWithRule(SimulatedBoard board) => {
 
 void main() {
   test(
+    'phone clock follows owner authentication and respects opt out',
+    () async {
+      final board = SimulatedBoard(), store = MemoryStore();
+      final c = Controller(board, store);
+      addTearDown(c.dispose);
+      await c.connect('sim');
+      expect(
+        board.ops,
+        containsAllInOrder([
+          'authenticate',
+          'get_config',
+          'get_time_status',
+          'sync_time',
+          'get_state',
+        ]),
+      );
+      await c.disconnect();
+      board.config['noPhoneTime'] = true;
+      await c.connect('sim');
+      expect(c.ready, isTrue);
+      expect(board.ops.where((op) => op == 'sync_time'), hasLength(1));
+      await c.syncTime(false);
+      expect(board.ops.where((op) => op == 'sync_time'), hasLength(2));
+    },
+  );
+  test(
+    'pairing reset requests physical confirmation and keeps saved data',
+    () async {
+      final board = SimulatedBoard(), store = MemoryStore();
+      final controller = Controller(board, store);
+      addTearDown(controller.dispose);
+      await expectLater(controller.armPairingReset(), throwsStateError);
+      await controller.connect('sim');
+      final hash = controller.snapshot!.hash;
+      await controller.armPairingReset();
+      expect(board.ops, contains('reset_bluetooth'));
+      expect(board.ops, isNot(contains('factory_reset')));
+      expect(controller.snapshot!.hash, hash);
+      expect(await store.device(testId), isNotNull);
+    },
+  );
+  test(
     'factory reset clears the remembered record after the controller accepts',
     () async {
       final board = SimulatedBoard(), store = MemoryStore();

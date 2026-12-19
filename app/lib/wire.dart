@@ -274,6 +274,7 @@ class Commands {
         'get_state' ||
         'set_output' ||
         'set_outputs' ||
+        'countdown' ||
         'set_pwm' ||
         'pulse' ||
         'manual_override' => 4096,

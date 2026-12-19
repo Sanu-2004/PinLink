@@ -5,6 +5,8 @@ import 'ui.dart';
 import 'wire.dart';
 
 const _tests = {
+  'interval': 'Repeating interval',
+  'calendar': 'Local date or weekly schedule',
   'phoneConnected': 'Android connected',
   'phoneDisconnected': 'Android disconnected',
   'high': 'Is HIGH',
@@ -70,6 +72,52 @@ Json templateRule(int id, Json config, [String? template]) {
     'else': <Json>[],
   };
   switch (template) {
+    case 'Motion light with auto-off':
+      rule['when'] = {
+        'test': 'rising',
+        'pin': pins.where((p) => p['driver'] == 'pir').firstOrNull?['pin'],
+      };
+      rule['then'] = [
+        {...on, 'type': 'pulse', 'widthMs': 10000},
+      ];
+    case 'Ultrasonic proximity':
+    case 'Fan above 28 C':
+      final distance = template == 'Ultrasonic proximity';
+      final source = sensorsOf(config).firstWhere(
+        (s) => distance
+            ? s['driver'] == 'hcSr04'
+            : const [
+                'dht11',
+                'dht22',
+                'ds18b20',
+                'bme280',
+              ].contains(s['driver']),
+      );
+      rule['when'] = {
+        'test': distance ? 'below' : 'above',
+        'sensor': source['id'],
+        'property': distance ? 'distance' : 'temperature',
+        'threshold': distance ? 300 : 280,
+        'hysteresis': distance ? 30 : 15,
+      };
+      rule['else'] = [off];
+    case 'Servo target':
+      final servo = pins.firstWhere((p) => p['driver'] == 'servo');
+      rule['then'] = [
+        {
+          'type': 'pwm',
+          'angle': true,
+          'pin': servo['pin'],
+          'value': servo['travel'] ~/ 2,
+        },
+      ];
+    case 'Daily light at 18:00':
+      rule['when'] = {
+        'test': 'calendar',
+        'minute': 1080,
+        'days': 127,
+        'date': 0,
+      };
     case 'Button controls LED':
       rule['else'] = [off];
     case 'Light threshold controls output':
@@ -180,7 +228,10 @@ class _AutomationPageState extends State<AutomationPage> {
     final visible = rules.where(
       (r) =>
           (r['name'] as String).toLowerCase().contains(query) &&
-          (filter == 'all' || (r['enabled'] == true) == (filter == 'enabled')),
+          (filter == 'schedules'
+              ? scheduled(r['when']['test'])
+              : filter == 'all' ||
+                    (r['enabled'] == true) == (filter == 'enabled')),
     );
     final canAdd = rules.length < manifest.limit('maxRules') && !c.applying;
     return PageBody(
@@ -211,9 +262,35 @@ class _AutomationPageState extends State<AutomationPage> {
               tooltip: 'Use a rule template',
               onSelected: (template) =>
                   edit(templateRule(nextId(rules), cfg, template), add: true),
-              itemBuilder: (_) => templates
-                  .map((name) => PopupMenuItem(value: name, child: Text(name)))
-                  .toList(),
+              itemBuilder: (_) =>
+                  [
+                        ...templates,
+                        if (objects(
+                          cfg['pins'],
+                        ).any((p) => p['driver'] == 'pir'))
+                          'Motion light with auto-off',
+                        if (objects(
+                          cfg['pins'],
+                        ).any((p) => p['driver'] == 'servo'))
+                          'Servo target',
+                        if (sensorsOf(cfg).any((s) => s['driver'] == 'hcSr04'))
+                          'Ultrasonic proximity',
+                        if (sensorsOf(cfg).any(
+                          (s) => const [
+                            'dht11',
+                            'dht22',
+                            'ds18b20',
+                            'bme280',
+                          ].contains(s['driver']),
+                        ))
+                          'Fan above 28 C',
+                        if (c.manifest?.raw['scheduleVersion'] == 1)
+                          'Daily light at 18:00',
+                      ]
+                      .map(
+                        (name) => PopupMenuItem(value: name, child: Text(name)),
+                      )
+                      .toList(),
               child: const Padding(
                 padding: EdgeInsets.all(12),
                 child: Text('Templates'),
@@ -232,6 +309,7 @@ class _AutomationPageState extends State<AutomationPage> {
         ),
         choice('Show rules', filter, {
           'all': 'All',
+          if (manifest.raw['scheduleVersion'] == 1) 'schedules': 'Schedules',
           'enabled': 'Enabled',
           'disabled': 'Disabled',
         }, (value) => setState(() => filter = value ?? 'all')),
@@ -263,6 +341,7 @@ class _AutomationPageState extends State<AutomationPage> {
             child: ListTile(
               title: Text('Rule ${e['ruleId']} · ${e['outcome']}'),
               subtitle: Text(
+                '${e["utcSeconds"] == null ? "" : "${DateTime.fromMillisecondsSinceEpoch((e["utcSeconds"] as int) * 1000, isUtc: true)}\n"}'
                 '${e['reason']} · ${e['timeMs']} ms since boot'
                 '${e['pin'] == null ? '' : ' · GPIO ${e['pin']} = ${e['value']}'}'
                 '${object(e['inputs']).isEmpty ? '' : '\nInputs ${e['inputs']}'}',
@@ -287,6 +366,8 @@ class _AutomationPageState extends State<AutomationPage> {
             .where((e) => e['ruleId'] == id && e['outcome'] == 'fired')
             .firstOrNull?['timeMs'] ??
         status?['lastMs'];
+    final trigger = object(r['when']);
+    final schedule = scheduled(trigger['test']);
     final reads = inputPins(object(r['when'])).toSet().join(', ');
     final writes = ruleTargets(r).join(', ');
     return Card(
@@ -294,8 +375,11 @@ class _AutomationPageState extends State<AutomationPage> {
         children: [
           ListTile(
             title: Text(r['name'] as String),
-            leading: const Icon(Icons.account_tree_outlined),
+            leading: Icon(
+              schedule ? Icons.schedule : Icons.account_tree_outlined,
+            ),
             subtitle: Text(
+              '${schedule ? scheduleSummary(trigger, c, r) : ""}'
               'Priority ${r['priority']} · ${c.ready ? (status?['status'] ?? 'status pending') : 'offline'}'
               '${last == null ? '' : ' · last run $last ms from boot'}\nInputs $reads · Outputs $writes',
             ),
@@ -404,7 +488,14 @@ class _RuleEditorState extends State<RuleEditor> {
       }
     } else if (condition['pin'] case final int pin
         when !isPhoneTrigger(condition['test'])) {
-      yield (pin, _analogTests.contains(condition['test']) ? 'adc' : 'input');
+      yield (
+        pin,
+        _analogTests.contains(condition['test'])
+            ? 'adc'
+            : condition['output'] == true
+            ? 'output'
+            : 'input',
+      );
     }
   }
 
@@ -626,6 +717,23 @@ class _RuleEditorState extends State<RuleEditor> {
     );
   }
 
+  Widget _pickMinute(Json expr, String key, String label) {
+    final value = expr[key] as int? ?? 0;
+    return ListTile(
+      title: Text(label),
+      trailing: Text(minuteText(value)),
+      onTap: () async {
+        final time = await showTimePicker(
+          context: context,
+          initialTime: TimeOfDay(hour: value ~/ 60, minute: value % 60),
+        );
+        if (time != null && mounted) {
+          changed(() => expr[key] = time.hour * 60 + time.minute);
+        }
+      },
+    );
+  }
+
   Widget _expression(Json expr, int depth, bool guard) {
     final test = expr['test'] as String;
     final group = test == 'and' || test == 'or';
@@ -633,7 +741,11 @@ class _RuleEditorState extends State<RuleEditor> {
     final mode = analog ? 'adc' : 'input';
     final options = {
       for (final item in _tests.entries)
-        if ((depth < widget.manifest.limit('maxDepth') ||
+        if ((!scheduled(item.key) ||
+                (widget.manifest.raw['scheduleVersion'] == 1 &&
+                    depth == 1 &&
+                    !guard)) &&
+            (depth < widget.manifest.limit('maxDepth') ||
                 !['and', 'or'].contains(item.key)) &&
             (!isPhoneTrigger(item.key) ||
                 !guard && widget.manifest.phoneTriggers) &&
@@ -650,7 +762,20 @@ class _RuleEditorState extends State<RuleEditor> {
     final calibrated = pin != null && widget.manifest.at(pin).mv;
     final children = objects(expr['children'] ?? []);
     final unit = expr['unit'] as String? ?? 'raw';
-    final max = unit == 'mV' ? 3300 : 4095;
+    final properties = <String, String>{
+      for (final s in sensorsOf(widget.config))
+        for (final property
+            in (widget.manifest.raw['sensorDrivers']?[s['driver']] ?? []))
+          '${s["id"]}:$property':
+              '${s["name"]} / $property (${sensorUnit(property)})',
+    };
+    final bound = expr['sensor'] != null;
+    final min = expr['property'] == 'temperature' ? -1000 : 0;
+    final max = bound
+        ? 64535
+        : unit == 'mV'
+        ? 3300
+        : 4095;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(8),
@@ -659,7 +784,25 @@ class _RuleEditorState extends State<RuleEditor> {
             choice('Condition', test, options, (value) {
               if (value == null) return;
               changed(() {
-                if (['and', 'or'].contains(value)) {
+                if (scheduled(value) || scheduled(test)) {
+                  expr.clear();
+                  if (value == 'calendar') {
+                    expr.addAll({'minute': 1080, 'date': 0, 'days': 127});
+                  }
+                  if (value == 'interval') {
+                    expr.addAll({
+                      'seconds': 1800,
+                      'startMinute': 0,
+                      'endMinute': 0,
+                    });
+                  }
+                  if (['and', 'or'].contains(value)) {
+                    expr['children'] = [
+                      {'test': 'high'},
+                      {'test': 'high'},
+                    ];
+                  }
+                } else if (['and', 'or'].contains(value)) {
                   if (!group) {
                     final prior = copy(expr);
                     expr.clear();
@@ -674,11 +817,71 @@ class _RuleEditorState extends State<RuleEditor> {
                         analog != _analogTests.contains(value))) {
                   expr.clear();
                 }
+                if (!canNegate(value)) expr.remove('not');
                 expr['test'] = value;
                 if (value == 'phoneDisconnected') rule['offline'] = true;
               });
             }),
-            if (group) ...[
+            if (canNegate(test) && widget.manifest.raw['scheduleVersion'] == 1)
+              SwitchListTile(
+                title: const Text('NOT'),
+                value: expr['not'] == true,
+                onChanged: (v) => changed(() => expr['not'] = v),
+              ),
+            if (scheduled(test)) ...[
+              const Notice(
+                'Uses THEN actions. Set duration to zero and remove ELSE. Enable disconnected operation for autonomous use.',
+              ),
+              if (test == 'interval') ...[
+                number(
+                  'Repeat every (seconds)',
+                  expr['seconds'],
+                  1,
+                  65535,
+                  (v) => changed(() => expr['seconds'] = v),
+                ),
+                const Notice(
+                  'Equal endpoints allow all hours without a clock. Other windows need valid local time.',
+                ),
+                _pickMinute(expr, 'startMinute', 'Window begins'),
+                _pickMinute(expr, 'endMinute', 'Window ends'),
+              ] else ...[
+                _pickMinute(expr, 'minute', 'Local time'),
+                TextButton(
+                  onPressed: () async {
+                    final d = await showDatePicker(
+                      context: context,
+                      firstDate: DateTime(2024),
+                      lastDate: DateTime(2099, 12, 31),
+                    );
+                    if (d != null && mounted) {
+                      changed(() => expr['date'] = packDate(d));
+                    }
+                  },
+                  child: const Text('Choose one-time date'),
+                ),
+                if ((expr['date'] ?? 0) != 0)
+                  TextButton(
+                    onPressed: () => changed(() => expr['date'] = 0),
+                    child: const Text('Repeat weekly instead'),
+                  )
+                else
+                  Wrap(
+                    children: [
+                      for (int i = 0; i < 7; i++)
+                        FilterChip(
+                          label: Text(weekdays[i]),
+                          selected: ((expr['days'] ?? 127) & (1 << i)) != 0,
+                          onSelected: (_) => changed(
+                            () =>
+                                expr['days'] = (expr['days'] ?? 127) ^ (1 << i),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+              Text(conditionText(expr)),
+            ] else if (group) ...[
               for (var i = 0; i < children.length; i++)
                 Column(
                   key: ObjectKey(children[i]),
@@ -709,35 +912,111 @@ class _RuleEditorState extends State<RuleEditor> {
                       }),
               ),
             ] else if (!isPhoneTrigger(test)) ...[
-              choice(
-                'Input pin',
-                pin,
-                _pinOptions(mode),
-                (value) => changed(() {
-                  _selectPin(expr, value, mode);
-                  if (!analog ||
-                      value == null ||
-                      !widget.manifest.at(value).mv) {
-                    expr.remove('unit');
-                  }
-                }),
-                key: ValueKey(analog),
-              ),
-              if (analog) ...[
-                choice(
-                  'Units',
-                  unit,
-                  {
-                    'raw': 'Raw ADC counts',
-                    if (calibrated) 'mV': 'Calibrated millivolts',
+              if (analog && (properties.isNotEmpty || bound))
+                choice<String>(
+                  'Measurement',
+                  bound ? '${expr["sensor"]}:${expr["property"]}' : 'gpio',
+                  {'gpio': 'Analog GPIO', ...properties},
+                  (v) {
+                    if (v == null) return;
+                    changed(() {
+                      expr.remove('sensor');
+                      expr.remove('property');
+                      expr.remove('pin');
+                      expr.remove('unit');
+                      expr['threshold'] = 0;
+                      if (v != 'gpio') {
+                        expr['sensor'] = int.parse(v.split(':').first);
+                        expr['property'] = v.split(':').last;
+                      }
+                    });
                   },
-                  (value) => changed(() => expr['unit'] = value),
-                  key: ValueKey('units-$pin'),
                 ),
+              if (!analog && widget.manifest.raw['configVersion'] == 2)
+                SwitchListTile(
+                  title: const Text('Watch commanded output'),
+                  value: expr['output'] == true,
+                  onChanged: (v) => changed(() {
+                    expr.remove('pin');
+                    expr['output'] = v;
+                  }),
+                ),
+              if (!bound)
+                choice(
+                  expr['output'] == true ? 'Watched output' : 'Input pin',
+                  pin,
+                  expr['output'] == true
+                      ? {
+                          for (final p in objects(widget.config['pins']))
+                            if (p['mode'] == 'output')
+                              p['pin'] as int: pinLabel(p),
+                        }
+                      : _pinOptions(mode),
+                  (value) => changed(() {
+                    _selectPin(
+                      expr,
+                      value,
+                      expr['output'] == true ? 'output' : mode,
+                    );
+                    if (!analog ||
+                        value == null ||
+                        !widget.manifest.at(value).mv) {
+                      expr.remove('unit');
+                    }
+                  }),
+                  key: ValueKey((analog, expr["output"])),
+                ),
+              if (analog) ...[
+                if (widget.manifest.raw['configVersion'] == 2) ...[
+                  choice<int>(
+                    'Condition variable X',
+                    expr['math'] == null
+                        ? 0
+                        : ((expr['math'] as int) - 1) ~/ 31 + 1,
+                    const {
+                      0: 'Reading',
+                      1: 'Reading + constant',
+                      2: 'Reading - constant',
+                      3: 'Reading * constant',
+                      4: 'Reading / constant (integer)',
+                    },
+                    (op) => changed(() {
+                      if (op == null || op == 0) {
+                        expr.remove('math');
+                      } else {
+                        expr['math'] = (op - 1) * 31 + 1;
+                      }
+                    }),
+                  ),
+                  if (expr['math'] case final int code)
+                    number(
+                      'Constant',
+                      (code - 1) % 31 + 1,
+                      1,
+                      31,
+                      (v) => changed(
+                        () => expr['math'] = (code - 1) ~/ 31 * 31 + v,
+                      ),
+                      key: ValueKey((code - 1) ~/ 31),
+                    ),
+                ],
+                if (!bound)
+                  choice(
+                    'Units',
+                    unit,
+                    {
+                      'raw': 'Raw ADC counts',
+                      if (calibrated) 'mV': 'Calibrated millivolts',
+                    },
+                    (value) => changed(() => expr['unit'] = value),
+                    key: ValueKey('units-$pin'),
+                  ),
                 number(
-                  'Threshold',
+                  bound
+                      ? 'Threshold in ${sensorUnit(expr["property"])}'
+                      : 'Threshold',
                   expr['threshold'] as int? ?? 0,
-                  0,
+                  min,
                   max,
                   (v) => changed(() => expr['threshold'] = v),
                 ),
@@ -745,7 +1024,7 @@ class _RuleEditorState extends State<RuleEditor> {
                   number(
                     'Upper bound',
                     expr['upper'] as int? ?? 0,
-                    0,
+                    min,
                     max,
                     (v) => changed(() => expr['upper'] = v),
                   ),
@@ -819,6 +1098,7 @@ class _RuleEditorState extends State<RuleEditor> {
 
   Widget _action(Json action) {
     final type = action['type'] as String;
+    final servo = pinIn(widget.config, action['pin'] as int?);
     final phone = isPhoneAction(type);
     final mode = type == 'pwm' ? 'pwm' : 'output';
     final pins = type == 'cancel' || phone
@@ -902,7 +1182,13 @@ class _RuleEditorState extends State<RuleEditor> {
             'Output pin',
             action['pin'] as int?,
             pins,
-            (v) => changed(() => _selectPin(action, v, mode)),
+            (v) => changed(() {
+              _selectPin(action, v, mode);
+              if (type == 'pwm') {
+                action['angle'] = pinIn(widget.config, v)?['driver'] == 'servo';
+                action['value'] = action['angle'] == true ? 0 : 500;
+              }
+            }),
             key: ValueKey(type),
           ),
           if (type == 'set' || type == 'pulse')
@@ -914,10 +1200,14 @@ class _RuleEditorState extends State<RuleEditor> {
             ),
           if (type == 'pwm')
             number(
-              'Duty (0–1000 per mille)',
+              action['angle'] == true
+                  ? 'Target degrees'
+                  : 'Duty (0–1000 per mille)',
               action['value'] as int? ?? 500,
               0,
-              1000,
+              action['angle'] == true
+                  ? (servo?['travel'] as int? ?? 180)
+                  : 1000,
               (v) => changed(() => action['value'] = v),
             ),
           if (type == 'pulse')
@@ -950,6 +1240,25 @@ class _RuleEditorState extends State<RuleEditor> {
   }
 
   Future<void> _simulate() async {
+    final trigger = object(rule['when']);
+    if (scheduled(trigger['test'])) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Simulated schedule'),
+          content: Text(
+            '${conditionText(trigger)}\n${objects(rule["then"]).map(actionText).join("\n")}\nPreview only. No output will change. Guards, clock validity and priority are evaluated at dispatch.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     final inputs = <int>{
       ...inputPins(object(rule['when'])),
       if (rule['guard'] != null) ...inputPins(object(rule['guard'])),
@@ -958,11 +1267,38 @@ class _RuleEditorState extends State<RuleEditor> {
       for (final pin in inputs)
         pin: {'pin': pin, 'value': 0, if (widget.manifest.at(pin).mv) 'mV': 0},
     };
+    void collect(Json node) {
+      for (final child in objects(node['children'] ?? [])) {
+        collect(child);
+      }
+      if (node['sensor'] case final int id) {
+        final property = node['property'] as String;
+        values[40 + id * 5 + propertyUnits.keys.toList().indexOf(property)] = {
+          'sensor': id,
+          'property': property,
+          'value': 0,
+        };
+      }
+    }
+
+    collect(object(rule['when']));
+    if (rule['guard'] != null) collect(object(rule['guard']));
     final previous = {
       for (final entry in values.entries) entry.key: copy(entry.value),
     };
     var includePrevious = false;
     Iterable<Widget> sampleFields(Map<int, Json> samples, String label) sync* {
+      for (final e in samples.entries.where((e) => e.key >= 40)) {
+        final prop = e.value['property'] as String;
+        yield number(
+          'Sensor ${e.value["sensor"]} $label $prop in ${sensorUnit(prop)}',
+          0,
+          prop == 'temperature' ? -1000 : 0,
+          64535,
+          (v) => e.value['value'] = v,
+          key: ValueKey('$label-${e.key}'),
+        );
+      }
       for (final pin in inputs) {
         yield number(
           'GPIO $pin $label value',
@@ -1057,4 +1393,41 @@ class _RuleEditorState extends State<RuleEditor> {
       );
     });
   }
+}
+
+String scheduleSummary(Json trigger, Controller c, Json rule) {
+  final label = conditionText(trigger);
+  if (rule['enabled'] != true) return '$label (disabled)\n';
+  if (!c.liveFresh || c.draft != null) return '$label (preview)\n';
+  final clock = c.live?['clock'];
+  if (trigger['test'] == 'interval') {
+    if (trigger['startMinute'] != trigger['endMinute'] &&
+        clock?['valid'] != true) {
+      return '$label (waiting for clock)\n';
+    }
+    final remaining = c.statuses
+        .where((s) => s['id'] == rule['id'])
+        .firstOrNull?['intervalRemainingMs'];
+    return remaining == null
+        ? '$label\n'
+        : '$label. At last refresh: ${(remaining / 1000).ceil()} s to next interval\n';
+  }
+  if (clock?['valid'] != true) return '$label (waiting for clock)\n';
+  final local = DateTime.tryParse('${clock["local"]}Z');
+  if (local == null) return '$label\n';
+  final minute = trigger['minute'] as int;
+  final date = trigger['date'] ?? 0;
+  for (int i = 0; i <= 7; i++) {
+    final day = date != 0
+        ? scheduleDate(date)
+        : DateTime.utc(local.year, local.month, local.day + i);
+    final candidate = day.add(Duration(minutes: minute));
+    if (candidate.isAfter(local) &&
+        (date != 0 ||
+            ((trigger['days'] ?? 127) & (1 << (day.weekday % 7))) != 0)) {
+      return '$label. Next local slot ${candidate.toString().substring(0, 16)}\n';
+    }
+    if (date != 0) break;
+  }
+  return '$label (past)\n';
 }

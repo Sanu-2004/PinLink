@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'controller.dart';
+import 'sensors.dart';
 import 'model.dart';
 import 'ui.dart';
 import 'wire.dart';
@@ -176,6 +177,7 @@ class ControlsPage extends StatelessWidget {
             'Select a remembered controller or connect to configure controls.',
           ),
         if (c.deviceId != null) ...[
+          SensorList(c),
           PageIntro(
             title: c.name ?? 'PinLink',
             detail:
@@ -277,6 +279,11 @@ class _ControlTileState extends State<_ControlTile> {
     final kind = item['kind'];
     final pin = item['pin'] as int?;
     final valid = binds(item, c.snapshot?.config);
+    final binding = pinIn(c.snapshot?.config, pin);
+    final servo = binding?['driver'] == 'servo';
+    final double maximum = servo
+        ? (binding!['travel'] as int).toDouble()
+        : 1000;
     final live = pin == null ? null : c.livePin(pin);
     final group = kind == 'group' ? objects(item['targets'] ?? []) : <Json>[];
     final pins = pin == null
@@ -297,6 +304,7 @@ class _ControlTileState extends State<_ControlTile> {
         c.live?['fault'] != true &&
         pins.every(available);
     final value = live?['value'] as int?;
+    final percent = live?['percent'] as int?;
     final mv = live?['mV'] as int?;
     Future<void> send(String operation, Json payload) async {
       if (item['confirm'] == true &&
@@ -388,6 +396,105 @@ class _ControlTileState extends State<_ControlTile> {
                           'value': high ? 1 : 0,
                         }),
                 ),
+              if (c.liveFresh && live?['offInMs'] is int)
+                Text(
+                  "Safety OFF in ${((live!['offInMs'] as int) / 1000).ceil()} s",
+                ),
+              if (kind == 'toggle' &&
+                  pin != null &&
+                  c.manifest?.raw['countdownVersion'] == 1 &&
+                  (pinIn(c.snapshot!.config, pin)?['safeState'] ?? 0) == 0) ...[
+                if (c.liveFresh && live?['remainingMs'] is int)
+                  Text(
+                    "${live!['paused'] == true ? 'Paused' : 'Remaining'} - ${((live['remainingMs'] as int) / 1000).ceil()} s",
+                  ),
+                PopupMenuButton<String>(
+                  enabled: enabled,
+                  tooltip: 'Countdown actions',
+                  onSelected: (policy) async {
+                    final timedValue = policy == 'off'
+                        ? 0
+                        : policy == 'extend'
+                        ? (live?['timedValue'] ?? 1)
+                        : 1;
+                    int seconds = 0;
+                    if ([
+                      'restart',
+                      'extend',
+                      'ignore',
+                      'off',
+                    ].contains(policy)) {
+                      final text = await ask(
+                        context,
+                        policy == 'off'
+                            ? 'Return to prior state after LOW'
+                            : 'Timed HIGH then LOW',
+                        'Seconds (1 to 3600)',
+                        initial: '10',
+                      );
+                      if (text == null || !context.mounted) return;
+                      seconds = int.tryParse(text) ?? 0;
+                      if (seconds < 1 || seconds > 3600) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Enter 1 to 3600 whole seconds.'),
+                          ),
+                        );
+                        return;
+                      }
+                    }
+                    await send('countdown', {
+                      'pin': pin,
+                      'durationMs': seconds * 1000,
+                      'value': timedValue,
+                      'policy': policy == 'off' ? 'restart' : policy,
+                    });
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
+                      value: 'restart',
+                      child: Text('Timed HIGH - restart'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'ignore',
+                      child: Text('Timed HIGH if idle'),
+                    ),
+                    if (value == 1 &&
+                        live?['remainingMs'] == null &&
+                        pinIn(c.snapshot!.config, pin)?['driver'] != 'relay')
+                      const PopupMenuItem(
+                        value: 'off',
+                        child: Text('Timed LOW then restore HIGH'),
+                      ),
+                    if (live?['remainingMs'] != null) ...[
+                      if (live?['paused'] == true)
+                        const PopupMenuItem(
+                          value: 'resume',
+                          child: Text('Resume'),
+                        )
+                      else ...[
+                        const PopupMenuItem(
+                          value: 'extend',
+                          child: Text('Extend'),
+                        ),
+                        if (live?['timedValue'] == 1)
+                          const PopupMenuItem(
+                            value: 'pause',
+                            child: Text('Pause at LOW'),
+                          ),
+                      ],
+                      const PopupMenuItem(
+                        value: 'cancel',
+                        child: Text('Cancel and set LOW'),
+                      ),
+                    ],
+                  ],
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 14),
+                    child: Text('Countdown actions'),
+                  ),
+                ),
+              ],
               if (kind == 'momentary' || kind == 'pulse')
                 FilledButton(
                   onPressed: !enabled
@@ -418,18 +525,23 @@ class _ControlTileState extends State<_ControlTile> {
                       ? 'Waiting for duty'
                       : value < 0
                       ? 'High impedance'
+                      : servo
+                      ? 'Target $value degrees'
                       : '${value / 10}% duty',
                 ),
                 Slider(
-                  label: 'PWM duty',
-                  value: (slider ?? value?.toDouble() ?? 0).clamp(0, 1000),
-                  max: 1000,
+                  label: servo ? 'Servo target in degrees' : 'PWM duty',
+                  value: (slider ?? value?.toDouble() ?? 0)
+                      .clamp(0, maximum)
+                      .toDouble(),
+                  max: maximum,
                   onChanged: enabled
                       ? (val) => setState(() => slider = val)
                       : null,
                   onChangeEnd: enabled
                       ? (val) async {
                           await send('set_pwm', {
+                            if (servo) 'angle': true,
                             'pin': pin,
                             'value': val.round(),
                           });
@@ -438,6 +550,10 @@ class _ControlTileState extends State<_ControlTile> {
                       : null,
                 ),
               ],
+              if (c.liveFresh && live?['inactiveMs'] is int)
+                Text(
+                  "Last motion ${live!['lastMotionMs']} ms after boot. Inactive ${live['inactiveMs']} ms.",
+                ),
               if (kind == 'digital')
                 Text(
                   value == null
@@ -452,6 +568,8 @@ class _ControlTileState extends State<_ControlTile> {
                 Text(
                   value == null
                       ? 'Waiting for a reading'
+                      : percent != null
+                      ? '$percent% ($value raw)'
                       : mv != null
                       ? '$mv mV'
                       : '$value${kind == 'numeric' ? '' : ' raw'}',
@@ -460,10 +578,11 @@ class _ControlTileState extends State<_ControlTile> {
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: LinearProgressIndicator(
-                    value: ((mv ?? value) / (mv == null ? 4095 : 3300)).clamp(
-                      0,
-                      1,
-                    ),
+                    value:
+                        (percent != null
+                                ? percent / 100
+                                : (mv ?? value) / (mv == null ? 4095 : 3300))
+                            .clamp(0, 1),
                     semanticsLabel: 'Analog reading',
                   ),
                 ),

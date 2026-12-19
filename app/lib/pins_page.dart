@@ -1,8 +1,23 @@
 import 'package:flutter/material.dart';
 import 'controller.dart';
+import 'sensors.dart';
 import 'model.dart';
 import 'ui.dart';
 import 'wire.dart';
+
+String? reservation(Capability cap, Json cfg) {
+  if (cap.reason != null) return cap.reason;
+  final owners = <String>[];
+  if ([cfg['rtc']?['sda'], cfg['rtc']?['scl']].contains(cap.pin)) {
+    owners.add('RTC');
+  }
+  for (final sensor in sensorsOf(cfg)) {
+    if (sensor['a'] == cap.pin || sensor['b'] == cap.pin) {
+      owners.add(sensor['name']);
+    }
+  }
+  return owners.isEmpty ? null : 'Assigned to ${owners.join(", ")}';
+}
 
 class PinsPage extends StatefulWidget {
   const PinsPage(this.c, {super.key});
@@ -27,13 +42,13 @@ class _PinsPageState extends State<PinsPage> {
       final pin = pinIn(config, cap.pin);
       final matches = switch (filter) {
         'configured' => pin != null,
-        'reserved' => cap.reason != null,
-        'available' => cap.reason == null && pin == null,
-        'usable' => cap.reason == null,
+        'reserved' => reservation(cap, config) != null,
+        'available' => reservation(cap, config) == null && pin == null,
+        'usable' => reservation(cap, config) == null,
         _ => true,
       };
       return matches &&
-          'gpio ${cap.pin} ${pin?['label'] ?? ''} ${cap.reason ?? ''}'
+          'gpio ${cap.pin} ${pin?['label'] ?? ''} ${reservation(cap, config) ?? ''}'
               .toLowerCase()
               .contains(search);
     }).toList();
@@ -42,7 +57,7 @@ class _PinsPageState extends State<PinsPage> {
         PageIntro(
           title: 'Board pins',
           detail:
-              '${manifest.pins.where((cap) => cap.reason == null).length} configurable · '
+              '${manifest.pins.where((cap) => reservation(cap, config) == null).length} configurable · '
               '${objects(config['pins']).length} configured',
           icon: Icons.memory,
         ),
@@ -51,6 +66,7 @@ class _PinsPageState extends State<PinsPage> {
         if (manifest.onboardLedPin case final int ledPin)
           _ledDiagnostic(context, c, ledPin),
         DraftBar(c),
+        SensorList(c, edit: true),
         TextField(
           decoration: const InputDecoration(
             prefixIcon: Icon(Icons.search),
@@ -156,7 +172,7 @@ class _PinsPageState extends State<PinsPage> {
       config['rules'],
     ).where((r) => r['enabled'] == true && ruleTargets(r).contains(cap.pin));
     final text =
-        cap.reason ??
+        reservation(cap, config) ??
         (pin == null
             ? cap.modes.map(modeLabel).join(' · ')
             : modeLabel(pin['mode']));
@@ -167,18 +183,20 @@ class _PinsPageState extends State<PinsPage> {
           ListTile(
             title: Text(pinLabel(pin ?? {'pin': cap.pin})),
             leading: IconBadge(
-              cap.reason != null ? Icons.lock_outline : Icons.memory,
-              muted: cap.reason != null,
+              reservation(cap, config) != null
+                  ? Icons.lock_outline
+                  : Icons.memory,
+              muted: reservation(cap, config) != null,
             ),
             subtitle: Text(
               owners.isEmpty
                   ? text
                   : '$text · ${owners.map((r) => r['name']).join(', ')}',
             ),
-            trailing: cap.reason != null
+            trailing: reservation(cap, config) != null
                 ? null
                 : const Icon(Icons.chevron_right),
-            onTap: cap.reason != null
+            onTap: reservation(cap, config) != null
                 ? null
                 : () async {
                     final result = await Navigator.push<Json>(
@@ -187,6 +205,7 @@ class _PinsPageState extends State<PinsPage> {
                         builder: (_) => PinEditor(
                           cap,
                           pin,
+                          manifest: c.manifest,
                           defaultSafe: c.defaultSafe,
                           maxSeconds:
                               c.manifest?.raw['maxOnSeconds'] as int? ?? 0,
@@ -223,7 +242,9 @@ class PinEditor extends StatefulWidget {
     super.key,
     this.defaultSafe = 0,
     this.maxSeconds = 0,
+    this.manifest,
   });
+  final Manifest? manifest;
   final Capability cap;
   final Json? original;
   final int defaultSafe, maxSeconds;
@@ -239,6 +260,8 @@ class _PinEditorState extends State<PinEditor> {
   @override
   Widget build(BuildContext context) {
     final mode = pin['mode'] as String;
+    final drivers = widget.manifest?.driversFor(mode) ?? <String, String>{};
+    final driver = pin['driver'];
     final output = mode == 'output' || mode == 'pwm';
     final safe = pin['safeState'] as int? ?? 0;
     return Scaffold(
@@ -262,6 +285,15 @@ class _PinEditorState extends State<PinEditor> {
                   if (value == null) return;
                   setState(() {
                     pin['mode'] = value;
+                    pin.removeWhere(
+                      (k, _) => const [
+                        'driver',
+                        'driverVersion',
+                        'minSwitchMs',
+                        'rawZero',
+                        'rawFull',
+                      ].contains(k),
+                    );
                     pin.remove('safeState');
                     pin.remove('pull');
                     if (value == 'input' || value == 'adc') {
@@ -274,7 +306,112 @@ class _PinEditorState extends State<PinEditor> {
                   });
                 },
               ),
-              if (mode != 'adc')
+              if (drivers.isNotEmpty)
+                choice<String>(
+                  'Hardware module',
+                  driver ?? 'raw',
+                  {'raw': 'Raw GPIO', ...drivers},
+                  (v) {
+                    if (v == null) return;
+                    setState(() {
+                      pin.removeWhere(
+                        (k, _) => const [
+                          'driver',
+                          'driverVersion',
+                          'minSwitchMs',
+                          'rawZero',
+                          'rawFull',
+                        ].contains(k),
+                      );
+                      if (v != 'raw') {
+                        pin['driver'] = v;
+                        pin['driverVersion'] = 1;
+                        if (output) pin['safeState'] = 0;
+                        if (v == 'servo') {
+                          pin.addAll({
+                            'pwmFrequency': 50,
+                            'pwmResolution': 14,
+                            'minUs': 1200,
+                            'maxUs': 1800,
+                            'travel': 60,
+                            'safeState': -1,
+                            'invert': false,
+                            'maxOnSeconds': 5,
+                          });
+                        }
+                        if (v == 'relay') {
+                          pin['minSwitchMs'] = 500;
+                          if ((pin['maxOnSeconds'] ?? 0) == 0) {
+                            pin['maxOnSeconds'] = 60;
+                          }
+                        }
+                      }
+                    });
+                  },
+                  key: ValueKey(mode),
+                ),
+              if (driver == 'relay') ...[
+                const Notice(
+                  'Use a 3.3 V compatible driver and external supply. No mains. Invert for active-low. The displayed state is a command, not contact feedback.',
+                ),
+                number(
+                  'Minimum switching interval (ms)',
+                  pin['minSwitchMs'],
+                  100,
+                  60000,
+                  (v) => pin['minSwitchMs'] = v,
+                ),
+              ],
+              if (driver == 'pir')
+                const Notice(
+                  'Verify 3.3 V signal levels. Motion is unavailable during the first 60 seconds after configuration.',
+                ),
+              if (mode == 'adc' && driver != null) ...[
+                const Notice(
+                  'Measure raw counts at both endpoints. Equal values disable percentage reporting.',
+                ),
+                number(
+                  'Raw at 0%',
+                  pin['rawZero'] ?? 0,
+                  0,
+                  4095,
+                  (v) => pin['rawZero'] = v,
+                ),
+                number(
+                  'Raw at 100%',
+                  pin['rawFull'] ?? 0,
+                  0,
+                  4095,
+                  (v) => pin['rawFull'] = v,
+                ),
+              ],
+              if (driver == 'servo') ...[
+                const Notice(
+                  'Use separate regulated power and common ground. Verify safe pulse endpoints and travel unloaded. The target is commanded, not measured. Timeout releases the signal.',
+                ),
+                number(
+                  'Minimum pulse (us)',
+                  pin['minUs'],
+                  500,
+                  2499,
+                  (v) => pin['minUs'] = v,
+                ),
+                number(
+                  'Maximum pulse (us)',
+                  pin['maxUs'],
+                  501,
+                  2500,
+                  (v) => pin['maxUs'] = v,
+                ),
+                number(
+                  'Travel from zero (degrees)',
+                  pin['travel'],
+                  1,
+                  180,
+                  (v) => pin['travel'] = v,
+                ),
+              ],
+              if (mode != 'adc' && driver != 'servo')
                 SwitchListTile(
                   title: const Text('Invert logical value'),
                   value: pin['invert'] == true,
@@ -321,7 +458,7 @@ class _PinEditorState extends State<PinEditor> {
                   (value) => pin['filter'] = value,
                 ),
               ],
-              if (mode == 'pwm') ...[
+              if (mode == 'pwm' && driver != 'servo') ...[
                 number(
                   'Frequency (Hz)',
                   pin['pwmFrequency'] as int? ?? 1000,
@@ -338,13 +475,13 @@ class _PinEditorState extends State<PinEditor> {
                 ),
               ],
               if (output) ...[
-                if (mode == 'output')
+                if (driver == null && mode == 'output')
                   choice('Safe state', safe, {
                     -1: 'High impedance',
                     0: 'Logical LOW',
                     1: 'Logical HIGH',
                   }, (value) => pin['safeState'] = value),
-                if (mode == 'pwm')
+                if (driver == null && mode == 'pwm')
                   number(
                     'Safe duty (−1 high impedance, 0–1000 per mille)',
                     safe,
@@ -359,10 +496,12 @@ class _PinEditorState extends State<PinEditor> {
                     0,
                     widget.maxSeconds,
                     (value) => pin['maxOnSeconds'] = value,
+                    key: ValueKey('limit-$driver'),
                   ),
-                  const Notice(
-                    'Use logical zero as the safe state. Repeating ON does not extend the limit.',
-                  ),
+                  if (driver != 'servo')
+                    const Notice(
+                      'Use logical zero as the safe state. Repeating ON does not extend the limit.',
+                    ),
                 ],
                 choice(
                   'Disconnect policy',

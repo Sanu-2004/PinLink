@@ -7,8 +7,61 @@ import 'package:pinlink/controls_page.dart';
 import 'package:pinlink/main.dart';
 import 'package:pinlink/model.dart';
 import 'support/simulated.dart';
+import 'package:pinlink/sensors.dart';
 
 void main() {
+  testWidgets(
+    'sensor editor presents level conversion guidance and both roles',
+    (tester) async {
+      final manifest = Manifest({
+        ...testManifest,
+        'maxSensors': 6,
+        'sensorDrivers': {
+          'hcSr04': ['distance'],
+        },
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SensorEditor(
+            {'pins': [], 'rules': []},
+            manifest,
+            {
+              'driver': 'hcSr04',
+              'id': 1,
+              'name': 'Range',
+              'version': 1,
+              'a': 18,
+              'b': 34,
+              'intervalMs': 500,
+            },
+          ),
+        ),
+      );
+      expect(find.text('Trigger'), findsOneWidget);
+      expect(find.text('Echo'), findsOneWidget);
+      expect(find.textContaining('Level-shift'), findsOneWidget);
+    },
+  );
+  testWidgets('unsynced clock hides dates and shows calendar pause', (
+    tester,
+  ) async {
+    final c = Controller(SimulatedBoard(), MemoryStore());
+    addTearDown(c.dispose);
+    c.manifest = Manifest(testManifest);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ClockSettings(c, {'pins': [], 'rules': []}),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('No live clock'), findsOneWidget);
+    expect(find.textContaining('Calendar actions paused'), findsOneWidget);
+    expect(find.textContaining('1970'), findsNothing);
+  });
+
   testWidgets('widget pin options offer compatible unconfigured pins', (
     tester,
   ) async {

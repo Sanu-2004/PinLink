@@ -11,6 +11,9 @@ const testKey =
 const testId = '372e7d029b694b0a9e210d389cc7ebcb';
 final testManifest = <String, dynamic>{
   'board': 'Simulated',
+  'scheduleVersion': 1,
+  'clockVersion': 1,
+  'pairingReset': true,
   'maxRules': 32,
   'maxActions': 8,
   'maxTimers': 32,
@@ -279,6 +282,13 @@ class _SimulatedLink implements WireLink {
       return;
     }
     switch (op) {
+      case 'subscribe_time_status':
+      case 'get_time_status':
+        success({'valid': false});
+      case 'sync_time':
+        success({'valid': true, 'utcMs': payload['utcMs']});
+      case 'reset_bluetooth':
+        success({'confirmSeconds': 30});
       case 'factory_reset':
         success();
       case 'get_capabilities':
