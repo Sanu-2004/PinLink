@@ -149,7 +149,7 @@ Read PINLINK_V2.md for master contract and Phase 1. Read PINLINK_V2_PHASE2.md fo
 ## Current checkpoint
 - Active phase: Phase 1 (unless user explicitly authorizes Phase 2)
 - Baseline commit / branch: 4713032 main
-- Phase 1 release checkpoint: b39febd (app fb64951, production firmware 87ec67e, interval fix 24ac2ba)
+- Phase 1 release checkpoint: 911f1d5 (local Android release 2.0.0+3, production firmware 87ec67e, timing b39febd)
 - Phase 1 automated gate: local checks passed, hosted CI unobserved
 - Phase 1 physical acceptance: pending (track separately)
 - Phase 2 authorization: not given in this template; record actual user instruction when received
@@ -297,3 +297,20 @@ e73b65a979e6d012660fc1ebd9f14feaf7a94545126576cebda9f4fc9175b6c4  pinlink-2.0.0-
 - Restored artifacts/phase1-2.0.0-touch/firmware.bin using esptool.py --chip esp32 --port COM3 --baud 115200 write_flash --flash_size keep 0x20000. Hash verified for the 679584-byte production image. All writes were application-only. STATUS returned PinLink-ac83 IDLE. HEALTH returned GPIO27 calibrated=1 touchOK=1, heap 98304 largest 94208 mainMin 4520 sensorMin 3436. Diagnostic PROBE produced no response. Neither temporary image is installed. ADB confirmed PinLink Test remembers the board. Both Android packages remain installed separately. A new cold boot with touch-only policy needs a physical pairing window for reconnection and time sync. Automatic reconnect was not enabled.
 - Zig C11 host suite passed with warnings as errors. python scripts/check-phase1.py passed. Static DRAM margin 1024 bytes. dart format checked 19 files unchanged, flutter analyze --no-pub clean, flutter test --no-pub passed 33. Verified all six artifact hashes. Earlier three physical Android integration tests used the same app source. Hosted CI not observed.
 - Stop at the offline checkpoint. Physical press/release, external sensor circuits, RTC, connected loads, destructive reset and power-interruption checks remain pending. See docs/offline-v2.md. No Phase 2 work.
+
+### 2026-12-20 Final Phase 1 production flash and migration
+
+- User reported successful manual connection. Prior to this flash COM3 showed READY on the production firmware. PinLink 2 showed connected, synchronized, five configured pins. This is separate from prior diagnostic-window evidence.
+- Migrated the one shared authenticated device through the app's schema-1 layout import. Matched by device ID. Kept the newer revision 20 and GPIO4 toggle. Restored both 1.0 widgets (GPIO25 PWM and GPIO32 gauge). Checked both definitions against the old database, verified all three on the connected dashboard and again in the upgraded release's offline view. No drafts pending, no theme override. No credentials or stale control commands copied. No board configuration applied.
+- Turned off the old app's background service and enabled PinLink 2 background reconnect and notification permission. ADB confirmed only 2.0 running the foreground service, including after the APK update. Both installations had controller reconnect advertising disabled. Retained that setting. Android waits for the touch window. The manual connection report predates this final reflash. No new physical touch or automatic reconnection after the final reboot was observed.
+- Explicit production reflash using esptool.py --chip esp32 --port COM3 --baud 115200 write_flash --flash_size keep 0x20000 firmware.bin, 679584 bytes, data hash verified. Only 0x20000 through 0xc5fff erased. No NVS or bootloader write. Post-flash PinLink-ac83 IDLE, GPIO27 calibrated and sampled, free heap 98240, largest block 94208, minimum free main stack 4520 and sensor stack 3436. Test probe absent. Cold boot pauses calendar execution until the next valid time source.
+- 911f1d5 scripts/build-android-companion.py and docs/offline-v2.md. First release staging failed on a debug-only integration_test plugin. Excluded that plugin and generated registrant from staging, leaving the app tests and pinned runtime dependencies intact. Rebuilt successfully with python scripts/build-android-companion.py. zipalign -P 16 and apksigner verification passed. Used the existing development certificate for the secondary ID, no production key change. This optimized non-debuggable APK is for local use. adb install -r succeeded with label PinLink 2 and version 2.0.0+3. Original 1.0 remains for rollback, with its background service off.
+- Zig host suite, python scripts/check-phase1.py, dart format (19 unchanged), flutter analyze --no-pub and flutter test --no-pub (33 passed) all successful. See earlier entries for Android integration, real BLE and serial timing tests. Deployment closed for Phase 1. External circuits, optional RTC, fault injection, destructive reset and long-run drift remain outside verified physical coverage. No Phase 2 work.
+- Verified artifacts/phase1-final/SHA256SUMS.txt. The production flash used firmware.bin only.
+
+~~~text
+41c59e64d28a363cb747837b411b8088670c9ca9f0bcb60bce51d7c57cba34e4  bootloader.bin
+ff21e30e0db8f30c9665db9a7e5b926837dbbe829b429a794e7df8f76866f3bb  firmware.bin
+512b9a10124c112dc54e07770352181f97fd940a810535e8e6ea82d3c74b9ae1  partitions.bin
+c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-local.apk
+~~~
