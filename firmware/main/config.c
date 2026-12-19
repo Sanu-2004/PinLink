@@ -125,6 +125,7 @@ static bool pin_json(const cJSON *json, PlPin *p) {
     NUM(p->safe,"safeState",-1,1000,0);
     NUM(p->debounce,"debounceMs",0,5000,30);
     NUM(p->sample,"sampleIntervalMs",10,5000,100);
+    NUM(p->maxOnSeconds,"maxOnSeconds",0,3600,0);
     NUM(p->filter,"filter",1,16,4);
     NUM(p->frequency,"pwmFrequency",5,40000,1000);
     NUM(p->resolution,"pwmResolution",1,14,10);
@@ -315,6 +316,7 @@ cJSON *pl_config_to_json(const PlConfig *cfg) {
         } else {
             JNUM("safeState",p->safe);
             JSTR("disconnectPolicy",policies[p->disconnect]);
+            if (p->maxOnSeconds) JNUM("maxOnSeconds",p->maxOnSeconds);
             if (p->startup) JBOOL("startupPolicy",true);
             if (p->mode == PWM) {
                 JNUM("pwmFrequency",p->frequency);

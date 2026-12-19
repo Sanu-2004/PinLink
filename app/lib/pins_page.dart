@@ -184,8 +184,13 @@ class _PinsPageState extends State<PinsPage> {
                     final result = await Navigator.push<Json>(
                       context,
                       MaterialPageRoute(
-                        builder: (_) =>
-                            PinEditor(cap, pin, defaultSafe: c.defaultSafe),
+                        builder: (_) => PinEditor(
+                          cap,
+                          pin,
+                          defaultSafe: c.defaultSafe,
+                          maxSeconds:
+                              c.manifest?.raw['maxOnSeconds'] as int? ?? 0,
+                        ),
                       ),
                     );
                     if (result == null || !context.mounted) return;
@@ -212,10 +217,16 @@ class _PinsPageState extends State<PinsPage> {
 }
 
 class PinEditor extends StatefulWidget {
-  const PinEditor(this.cap, this.original, {super.key, this.defaultSafe = 0});
+  const PinEditor(
+    this.cap,
+    this.original, {
+    super.key,
+    this.defaultSafe = 0,
+    this.maxSeconds = 0,
+  });
   final Capability cap;
   final Json? original;
-  final int defaultSafe;
+  final int defaultSafe, maxSeconds;
   @override
   State<PinEditor> createState() => _PinEditorState();
 }
@@ -256,6 +267,7 @@ class _PinEditorState extends State<PinEditor> {
                     if (value == 'input' || value == 'adc') {
                       pin.remove('disconnectPolicy');
                       pin.remove('startupPolicy');
+                      pin.remove('maxOnSeconds');
                     } else {
                       pin['safeState'] = widget.defaultSafe;
                     }
@@ -340,6 +352,18 @@ class _PinEditorState extends State<PinEditor> {
                     1000,
                     (value) => pin['safeState'] = value,
                   ),
+                if (widget.maxSeconds > 0) ...[
+                  number(
+                    'Maximum ON seconds (0 disables)',
+                    pin['maxOnSeconds'] as int? ?? 0,
+                    0,
+                    widget.maxSeconds,
+                    (value) => pin['maxOnSeconds'] = value,
+                  ),
+                  const Notice(
+                    'Use logical zero as the safe state. Repeating ON does not extend the limit.',
+                  ),
+                ],
                 choice(
                   'Disconnect policy',
                   pin['disconnectPolicy'] as String? ?? 'safe',

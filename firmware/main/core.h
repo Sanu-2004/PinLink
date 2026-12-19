@@ -46,7 +46,7 @@ typedef struct {
     uint8_t mode, pull, disconnect, resolution, filter;
     bool invert, startup;
     int16_t safe;
-    uint16_t debounce, sample;
+    uint16_t debounce, sample, maxOnSeconds;
     uint32_t frequency;
 } PlPin;
 typedef struct {
@@ -104,8 +104,8 @@ typedef struct {
 } PlTimer;
 typedef struct {
     uint32_t generation, pulseGeneration;
-    int value, restore;
-    uint64_t pulseUntil, overrideUntil;
+    uint64_t pulseUntil, overrideUntil, offAt;
+    int16_t value, restore; // -1 (floating) through 1000 (full duty)
     bool fromBle, fault;
 } PlOutput;
 typedef struct {

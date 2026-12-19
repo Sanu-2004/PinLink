@@ -84,3 +84,15 @@ transitions.
 board acknowledges the durable reset request and then restarts with defaults.
 A six-second physical hold clears Bluetooth ownership and bonds while retaining
 the configuration and stable application identity.
+## Optional output deadline
+
+When get_capabilities advertises maxOnSeconds, output and PWM pins may store
+maxOnSeconds from 1 to 3600 with safeState 0. Zero or absent disables it.
+Set this in Pins and apply the draft. Inversion affects electrical polarity.
+A nonzero logical output starts a monotonic deadline. Repeated ON, nonzero
+duty changes and manual overrides cannot extend it. A hold disconnect keeps
+the deadline. Expiry at the dispatcher tick forces logical zero and cancels
+pulse restoration. A subsequent activation starts a fresh period. This is
+software timing with dispatcher latency, never a hardware safety interlock.
+Older clients may drop the setting on configuration replacement. Use a
+matching client and verify the applied snapshot before connecting a load.

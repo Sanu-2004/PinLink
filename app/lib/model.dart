@@ -171,6 +171,17 @@ List<String> validateConfig(Json config, Manifest manifest) {
     if (!seen.add(id) || !manifest.at(id).modes.contains(mode)) {
       errors.add('GPIO $id cannot use $mode.');
     }
+    final limit = pin['maxOnSeconds'] ?? 0;
+    if (limit is! int ||
+        limit < 0 ||
+        limit > (manifest.raw['maxOnSeconds'] ?? 0) ||
+        (limit != 0 &&
+            ((mode != 'output' && mode != 'pwm') ||
+                (pin['safeState'] ?? 0) != 0))) {
+      errors.add(
+        'GPIO $id needs a supported ON limit and logical zero safe state.',
+      );
+    }
     if (utf8.encode(pin['label'] as String? ?? '').length > 32) {
       errors.add('GPIO $id label exceeds 32 bytes.');
     }
@@ -370,6 +381,7 @@ Json normalizeConfig(Json source) {
       if (mode == 'output' || mode == 'pwm') ...{
         'safeState': p['safeState'] ?? 0,
         'disconnectPolicy': p['disconnectPolicy'] ?? 'safe',
+        if ((p['maxOnSeconds'] ?? 0) != 0) 'maxOnSeconds': p['maxOnSeconds'],
         if (p['startupPolicy'] == true) 'startupPolicy': true,
       },
       if (mode == 'pwm') ...{

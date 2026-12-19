@@ -303,6 +303,7 @@ static cJSON *caps_json(void) {
     cJSON_AddNumberToObject(out,"maxNodes",PL_NODES);
     cJSON_AddNumberToObject(out,"maxPwm",4);
     cJSON_AddNumberToObject(out,"maxConfigBytes",PL_CONFIG_BYTES);
+    cJSON_AddNumberToObject(out,"maxOnSeconds",3600);
     cJSON_AddNumberToObject(out,"maxPulseMs",PL_PULSE_MAX);
     cJSON_AddNumberToObject(out,"historyCapacity",PL_HISTORY);
     cJSON *pins = cJSON_AddArrayToObject(out,"pins");

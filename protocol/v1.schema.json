@@ -64,6 +64,7 @@
         "filter":{"type":"integer","minimum":1,"maximum":16},
         "pwmFrequency":{"type":"integer","minimum":5,"maximum":40000},
         "pwmResolution":{"type":"integer","minimum":1,"maximum":14},
+        "maxOnSeconds":{"type":"integer","minimum":0,"maximum":3600},
         "safeState":{"type":"integer","minimum":-1,"maximum":1000},
         "disconnectPolicy":{"enum":["safe","hold","autonomous"]},"startupPolicy":{"type":"boolean"}
       }

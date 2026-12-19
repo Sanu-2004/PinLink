@@ -46,6 +46,8 @@ PlError pl_validate(const PlConfig *config, const PlCapability *caps) {
         if (p->pull > PULL_DOWN || p->disconnect > AUTONOMOUS || p->debounce > 5000 ||
             p->sample < 10 || p->sample > 5000 || p->filter < 1 || p->filter > 16 ||
             (p->mode != INPUT && p->pull)) return PL_INVALID_PAYLOAD;
+        if (p->maxOnSeconds && (p->maxOnSeconds > 3600 || p->safe != 0 ||
+            (p->mode != OUTPUT && p->mode != PWM))) return PL_INVALID_PAYLOAD;
         if (p->safe < -1 || (p->mode == OUTPUT && p->safe > 1) ||
             (p->mode == PWM && p->safe > 1000) ||
             ((p->mode == INPUT || p->mode == ADC) && (p->startup || p->disconnect))) return PL_INVALID_PAYLOAD;
@@ -64,12 +66,15 @@ PlError pl_validate(const PlConfig *config, const PlCapability *caps) {
 
 static bool output_mode(uint8_t mode) { return mode == OUTPUT || mode == PWM; }
 
-static bool drive(PlCore *core, int pin, int value) {
+static bool drive(PlCore *core, int pin, int value, uint64_t now) {
     PlOutput *out = &core->outputs[pin];
     if (!core->io.write(core->io.ctx, pin, &core->config.pins[pin], value)) {
         out->fault = true;
         return false;
     }
+    const unsigned limit = core->config.pins[pin].maxOnSeconds;
+    if (value <= 0) out->offAt = 0;
+    else if (limit && !out->offAt) out->offAt = now + limit * 1000u;
     out->value = value;
     return true;
 }
@@ -79,7 +84,7 @@ void pl_safe(PlCore *core, int pin) {
     out->generation++;
     out->pulseUntil = 0;
     if (output_mode(core->config.pins[pin].mode))
-        (void)drive(core, pin, core->config.pins[pin].safe);
+        (void)drive(core, pin, core->config.pins[pin].safe, 0);
 }
 
 void pl_critical(PlCore *core) {
@@ -147,7 +152,15 @@ PlError pl_validate_action(const PlConfig *config, const PlAction *a) {
 
 PlError pl_execute(PlCore *core, const PlAction *a, uint64_t now, bool fromBle) {
     for (unsigned i = 0; i < a->count; ++i)
-        if (core->inhibited & (UINT64_C(1) << a->pins[i])) return PL_BUSY;
+    {
+        const int pin = a->pins[i];
+        const uint64_t deadline = core->outputs[pin].offAt;
+        if (deadline && now >= deadline) {
+            pl_safe(core, pin);
+            return PL_BUSY;
+        }
+        if (core->inhibited & (UINT64_C(1) << pin)) return PL_BUSY;
+    }
     for (unsigned i = 0; i < a->count; ++i) {
         int pin = a->pins[i];
         PlOutput *out = &core->outputs[pin];
@@ -155,7 +168,7 @@ PlError pl_execute(PlCore *core, const PlAction *a, uint64_t now, bool fromBle) 
         const int restore = out->pulseUntil ? out->restore : out->value;
         out->generation++;
         out->pulseUntil = 0;
-        if (!drive(core, pin, value)) {
+        if (!drive(core, pin, value, now)) {
             pl_critical(core);
             return PL_HARDWARE_ERROR;
         }
@@ -257,13 +270,14 @@ static void sample_pin(PlCore *core, int pin, uint64_t now) {
 void pl_tick(PlCore *core, uint64_t now) {
     for (int pin = 0; pin < PL_PINS; ++pin) {
         PlOutput *out = &core->outputs[pin];
+        if (out->offAt && now >= out->offAt) pl_safe(core, pin);
         if (out->overrideUntil && now >= out->overrideUntil) {
             out->overrideUntil = 0;
             pl_safe(core, pin);
         }
         if (out->pulseUntil && now >= out->pulseUntil) {
             out->pulseUntil = 0;
-            if (out->pulseGeneration == out->generation) (void)drive(core, pin, out->restore);
+            if (out->pulseGeneration == out->generation) (void)drive(core, pin, out->restore, now);
         }
         sample_pin(core, pin, now);
         if (out->fault && !core->critical) pl_critical(core);

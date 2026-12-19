@@ -9,6 +9,23 @@ import 'package:pinlink/wire.dart';
 import 'support/simulated.dart';
 
 void main() {
+  test('output deadlines require firmware support and safe zero', () {
+    final pin = <String, dynamic>{
+      'pin': 18,
+      'mode': 'output',
+      'maxOnSeconds': 30,
+    };
+    final config = normalizeConfig({
+      'pins': [pin],
+      'rules': [],
+    });
+    expect(pinIn(config, 18)!['maxOnSeconds'], 30);
+    expect(validateConfig(config, Manifest(testManifest)), isNotEmpty);
+    final board = Manifest({...testManifest, 'maxOnSeconds': 3600});
+    expect(validateConfig(config, board), isEmpty);
+    pinIn(config, 18)!['safeState'] = 1;
+    expect(validateConfig(config, board), isNotEmpty);
+  });
   test('a response timeout cannot overlap the outstanding ATT write', () async {
     final link = _SlowFirstWrite();
     final commands = Commands(link);
