@@ -182,6 +182,28 @@ signing key requires a separate application ID for testing. Separate installs
 do not share SQLite data, app settings or the owner's protected credentials.
 Never uninstall the owner app to resolve a signature mismatch.
 
+## ESP32 timing test with simulated GPIO
+
+Run `python scripts/build-target-timing.py` from the repository root with
+PlatformIO on PATH. This builds a **test image only** at
+`.tooling/pinlink-target-timing/.pio/build/esp32/firmware.bin`. It uses
+the production GPIO engine and scheduler against memory-backed pins. It
+does not start BLE, open NVS, initialize sensor hardware or use wall time.
+CI compiles the image but cannot certify its timing on a board.
+
+Only use a board approved for application replacement with loads isolated,
+a verified backup and the matching factory partition at 0x20000. Substituting
+this image interrupts normal control. Flash only the application partition,
+monitor at 115200 baud from boot, then restore and verify the production
+application. Never distribute the timing image as controller firmware.
+
+The test simulates an input after 100 ms of safe startup. It checks
+debounce plus execution delay, a one-second maximum ON cutoff and two
+250 ms pulses on a two-second interval using the actual ESP timer.
+The UART prints elapsed milliseconds for each transition and ends with
+`TIMING PASS` or a failure line. Times measure scheduler behavior with
+simulated pins, not voltage transitions or performance under radio load.
+
 ## Pending physical acceptance
 
 - [ ] Measure free heap, largest block, task watermarks and deadline latency with six active sensors and BLE.

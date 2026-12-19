@@ -15,6 +15,7 @@ jobs:
       - run: pio run -d firmware
       - run: CC=cc bash scripts/firmware-host.sh
       - run: python scripts/check-phase1.py
+      - run: python scripts/build-target-timing.py
       - uses: actions/upload-artifact@v4
         with:
           name: pinlink-esp32
