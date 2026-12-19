@@ -18,11 +18,11 @@
       "type": "object", "required": ["v", "id", "op", "payload"],
       "properties": {
         "v": {"const": 1}, "id": {"$ref": "#/$defs/requestId"}, "mac": {"$ref": "#/$defs/tag"},
-        "op": {"enum": ["hello","authenticate","ping","get_info","get_capabilities","get_config","apply_config","get_state","set_output","set_outputs","set_pwm","pulse","subscribe_inputs","unsubscribe_inputs","get_rule_status","subscribe_rule_events","get_rule_history","simulate_rule","manual_override","test_onboard_led","factory_reset"]},
+        "op": {"enum": ["hello","authenticate","countdown","get_time_status","get_time_sources","test_rtc","write_rtc","sync_time","subscribe_time_status","ping","get_info","get_capabilities","get_config","apply_config","get_state","set_output","set_outputs","set_pwm","pulse","subscribe_inputs","unsubscribe_inputs","get_rule_status","subscribe_rule_events","get_rule_history","simulate_rule","manual_override","test_onboard_led","reset_bluetooth","factory_reset"]},
         "payload": {"type": "object"}
       },
       "allOf": [
-        {"if": {"properties": {"op":{"enum":["test_onboard_led","factory_reset"]}}},
+        {"if": {"properties": {"op":{"enum":["test_onboard_led","reset_bluetooth","factory_reset"]}}},
           "then": {"properties": {"payload":{"maxProperties":0}}}},
         {"if": {"properties": {"op":{"const":"apply_config"}}},
           "then": {"properties": {"payload": {"type":"object","required":["epoch","revision","config"],
@@ -44,13 +44,22 @@
     },
     "event": {
       "type":"object","required":["v","id","event","seq","data","mac"],
-      "properties":{"v":{"const":1},"id":{"const":0},"event":{"enum":["state","rules"]},"seq":{"type":"integer","minimum":1},"data":{"type":"object"},"mac":{"$ref":"#/$defs/tag"}}
+      "properties":{"v":{"const":1},"id":{"const":0},"event":{"enum":["state","rules","time"]},"seq":{"type":"integer","minimum":1},"data":{"type":"object"},"mac":{"$ref":"#/$defs/tag"}}
     },
     "config": {
       "type":"object","required":["pins","rules"],
       "properties":{
         "pins":{"type":"array","maxItems":40,"items":{"$ref":"#/$defs/pin"}},
         "rules":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/rule"}},
+        "sensors":{"type":"array","maxItems":6,"items":{"type":"object","required":["id","driver","version","name","a","intervalMs"],"properties":{
+          "id":{"type":"integer","minimum":1,"maximum":6},"version":{"const":1},"driver":{"enum":["hcSr04","dht11","dht22","ds18b20","bh1750","bme280"]},
+          "a":{"$ref":"#/$defs/gpio"},"b":{"$ref":"#/$defs/gpio"},"name":{"type":"string","minLength":1,"maxLength":32},
+          "intervalMs":{"type":"integer","minimum":100,"maximum":60000},"address":{"enum":[0,35,92,118,119]},"rom":{"type":"string","pattern":"^28[0-9a-f]{14}$"}
+        }}},
+        "rtc":{"type":"object","required":["type","sda","scl"],"properties":{"type":{"enum":[1,2]},"address":{"const":104},"sda":{"$ref":"#/$defs/gpio"},"scl":{"$ref":"#/$defs/gpio"},"khz":{"enum":[100,400]}}},
+        "zone":{"type":"integer","minimum":0,"maximum":4},
+        "holdHours":{"type":"integer","minimum":1,"maximum":72},
+        "noPhoneTime":{"type":"boolean"},
         "reconnect":{"type":"boolean","default":false}
       }
     },
@@ -64,13 +73,30 @@
         "filter":{"type":"integer","minimum":1,"maximum":16},
         "pwmFrequency":{"type":"integer","minimum":5,"maximum":40000},
         "pwmResolution":{"type":"integer","minimum":1,"maximum":14},
+        "driver":{"enum":["led","button","pir","dimmer","relay","activeBuzzer","mosfet","potentiometer","soil","light","servo"]},
+        "minUs":{"type":"integer","minimum":500,"maximum":2499},"maxUs":{"type":"integer","minimum":501,"maximum":2500},"travel":{"type":"integer","minimum":1,"maximum":180},
+        "driverVersion":{"const":1},"minSwitchMs":{"type":"integer","minimum":100,"maximum":60000},
+        "rawZero":{"type":"integer","minimum":0,"maximum":4095},"rawFull":{"type":"integer","minimum":0,"maximum":4095},
         "maxOnSeconds":{"type":"integer","minimum":0,"maximum":3600},
         "safeState":{"type":"integer","minimum":-1,"maximum":1000},
         "disconnectPolicy":{"enum":["safe","hold","autonomous"]},"startupPolicy":{"type":"boolean"}
       }
     },
     "condition": {
+      "properties":{"not":{"type":"boolean"},"output":{"type":"boolean"},"math":{"type":"integer","minimum":1,"maximum":124}},
       "oneOf": [
+        {"type":"object","required":["test","sensor","property","threshold"],"properties":{
+          "test":{"enum":["above","below","crossAbove","crossBelow","inside","outside"]},"sensor":{"type":"integer","minimum":1,"maximum":6},
+          "property":{"enum":["distance","temperature","humidity","pressure","lux"]},"threshold":{"type":"integer","minimum":-1000,"maximum":65535}
+        }},
+        {"type":"object","required":["test","seconds"],"properties":{
+          "test":{"const":"interval"},"seconds":{"type":"integer","minimum":1,"maximum":65535},
+          "startMinute":{"type":"integer","minimum":0,"maximum":1439},"endMinute":{"type":"integer","minimum":0,"maximum":1439}
+        }},
+        {"type":"object","required":["test","minute"],"properties":{
+          "test":{"const":"calendar"},"minute":{"type":"integer","minimum":0,"maximum":1439},
+          "days":{"type":"integer","minimum":1,"maximum":127},"date":{"type":"integer","minimum":0,"maximum":51199}
+        }},
         {"type":"object","required":["test"],"additionalProperties":false,"properties":{
           "test":{"enum":["phoneConnected","phoneDisconnected"]}
         }},
@@ -91,6 +117,7 @@
     "action": {
       "type":"object","required":["type"],
       "properties":{
+        "angle":{"type":"boolean"},
         "type":{"enum":["set","toggle","pulse","pwm","group","cancel","bleReconnect","bleDisconnect"]},
         "pin":{"$ref":"#/$defs/gpio"},"delayMs":{"$ref":"#/$defs/milliseconds"},
         "pendingId":{"type":"integer","minimum":1,"maximum":65535},

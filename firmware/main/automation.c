@@ -22,12 +22,28 @@ static bool validate_node(const PlConfig *cfg, const PlCapability *caps, const P
                 return false;
         return n->end == *index;
     }
+    if (n->test == INTERVAL || n->test == CALENDAR) {
+        if (guard || start || n->negate || r->duration || r->elseCount || n->end != 1) return false;
+        if (n->test == INTERVAL) return n->low && n->high < 1440 && n->hysteresis < 1440;
+        if (n->low >= 1440 || !n->pin || n->pin > 127) return false;
+        if (!n->high) return true;
+        unsigned y=n->high/512, m=n->high/32%16, d=n->high%32;
+        static const unsigned last[] = {0,31,28,31,30,31,30,31,31,30,31,30,31};
+        return y >= 24 && y <= 99 && m && m <= 12 && d && d <= last[m]+(m==2 && y%4==0);
+    }
+    if (n->negate && event_test(n->test)) return false;
     if (++*leaves > 16 || n->end != *index || n->test > PHONE_DISCONNECTED ||
         (guard && event_test(n->test))) return false;
     if (n->test >= PHONE_CONNECTED)
         return !n->pin && !n->mv && !n->low && !n->high && !n->hysteresis &&
                (!dependencies || n->test != PHONE_DISCONNECTED || r->offline);
-    if (n->pin >= PL_PINS) return false;
+    if (n->pin >= PL_PINS) {
+        unsigned slot=(n->pin-PL_PINS)/PROPERTIES, prop=(n->pin-PL_PINS)%PROPERTIES;
+        return slot<PL_SENSORS && !n->mv && n->test>=ABOVE &&
+            (!dependencies || pl_property(cfg->sensors[slot].type,prop)) &&
+            (n->test<INSIDE || (n->high>n->low && n->hysteresis*2u<(unsigned)(n->high-n->low)));
+    }
+    if (n->count==255) return n->test<=FALLING && (!dependencies || cfg->pins[n->pin].mode==OUTPUT);
     if (dependencies && cfg->pins[n->pin].mode != (n->test <= FALLING ? INPUT : ADC)) return false;
     if (n->test <= FALLING) return !n->mv && !n->low && !n->high && !n->hysteresis;
     if (n->mv && dependencies && !caps[n->pin].mv) return false;
@@ -77,13 +93,22 @@ PlError pl_validate_rule(const PlConfig *cfg, const PlCapability *caps, const Pl
 }
 
 PlError pl_validate_rules(const PlConfig *cfg, const PlCapability *caps) {
+    uint64_t reach[PL_PINS]={0};
     if (cfg->count > PL_RULES) return PL_RESOURCE_EXHAUSTED;
     for (unsigned i = 0; i < cfg->count; ++i) {
         const PlRule *r = &cfg->rules[i];
         if (i && r->id <= cfg->rules[i-1].id) return PL_INVALID_PAYLOAD;
         PlError result = pl_validate_rule(cfg,caps,r);
         if (result != PL_OK) return result;
+        if (r->enabled) for (unsigned j=0;j<r->nodes;j++) {
+            const PlNode *n=&r->tree[j];
+            if (n->count==255) reach[n->pin]|=pl_targets(r);
+        }
     }
+    for (unsigned k=0;k<PL_PINS;k++)
+        for (unsigned i=0;i<PL_PINS;i++)
+            if (reach[i]&BIT(k)) reach[i]|=reach[k];
+    for (unsigned i=0;i<PL_PINS;i++) if (reach[i]&BIT(i)) return PL_INVALID_PAYLOAD;
     return PL_OK;
 }
 
@@ -100,14 +125,14 @@ void pl_automation_reset(PlCore *core) {
 
 static bool eval(const PlNode *tree, unsigned i, uint32_t levels, uint32_t events) {
     const PlNode *node = &tree[i];
-    if (node->test > OR) return ((event_test(node->test) ? events : levels) & LEAF(i)) != 0;
+    if (node->test > OR) return (((event_test(node->test) ? events : levels) & LEAF(i)) != 0) != node->negate;
     for (unsigned child = i + 1; child < node->end; child = tree[child].end) {
-        if (eval(tree, child, levels, events) == (node->test == OR)) return node->test == OR;
+        if (eval(tree, child, levels, events) == (node->test == OR)) return (node->test == OR) != node->negate;
     }
-    return node->test == AND;
+    return (node->test == AND) != node->negate;
 }
 
-static bool calculate(const PlRule *rule, const PlSample *samples, uint32_t prior,
+static bool calculate(const PlRule *rule, const PlSample *samples, const PlReading *readings, uint32_t prior,
                       bool initialized, bool connected, uint8_t linkEvent,
                       uint32_t *levels, uint32_t *events) {
     *levels = *events = 0;
@@ -120,9 +145,32 @@ static bool calculate(const PlRule *rule, const PlSample *samples, uint32_t prio
             if (connected == (test == PHONE_CONNECTED)) *levels |= LEAF(i);
             continue;
         }
-        const PlSample *sample = &samples[node->pin];
-        const int value = node->mv ? sample->mv : sample->value;
-        if (!sample->valid || value < 0) return false;
+        int value;
+        if (node->pin>=PL_PINS) {
+            if (!readings) return false;
+            unsigned index=node->pin-PL_PINS, property=index%PROPERTIES;
+            const PlReading *reading=&readings[index/PROPERTIES];
+            if (!reading->valid) return false;
+            value=reading->values[property]+(property==TEMPERATURE?1000:0);
+        } else {
+            const PlSample *sample=&samples[node->pin];
+            value=node->mv ? sample->mv : sample->value;
+            if (!sample->valid || value<0) return false;
+        }
+        // Numeric leaf-local variable. Preserve engineering units through scaling.
+        if (node->count && node->count!=255) {
+            int operand=(node->count-1)%31+1;
+            int bias=node->pin>=PL_PINS && (node->pin-PL_PINS)%PROPERTIES==TEMPERATURE ? 1000:0;
+            value-=bias;
+            switch ((node->count-1)/31) {
+            case 0: value+=operand; break;
+            case 1: value-=operand; break;
+            case 2: value*=operand; break;
+            case 3: value/=operand; break;
+            default: return false;
+            }
+            value+=bias;
+        }
         const bool was = (prior & LEAF(i)) != 0;
         int h = node->hysteresis;
         bool level;
@@ -148,10 +196,18 @@ static bool calculate(const PlRule *rule, const PlSample *samples, uint32_t prio
 
 bool pl_simulate(const PlRule *rule, const PlSample *previous, const PlSample samples[PL_PINS],
                  bool *valid, bool *edge) {
+    return pl_simulate_readings(rule,previous,samples,NULL,NULL,valid,edge);
+}
+bool pl_simulate_readings(const PlRule *rule,const PlSample *previous,const PlSample *samples,
+                          const PlReading *before,const PlReading *readings,bool *valid,bool *edge) {
+    if (rule->tree[0].test >= INTERVAL) {
+        *valid = *edge = false;
+        return false;
+    }
     uint32_t levels = 0, events = 0, prior = 0;
     *edge = false;
-    *valid = (!previous || calculate(rule,previous,0,false,false,0,&prior,&events)) &&
-             calculate(rule,samples,prior,previous != NULL,false,0,&levels,&events);
+    *valid = (!previous || calculate(rule,previous,before,0,false,false,0,&prior,&events)) &&
+             calculate(rule,samples,readings,prior,previous != NULL,false,0,&levels,&events);
     if (*valid) *edge = !eval(rule->tree,0,levels,0) && eval(rule->tree,0,levels,events);
     return *valid && eval(rule->tree, 0, levels, events);
 }
@@ -161,11 +217,12 @@ static void record(PlCore *core, unsigned i, uint64_t now, PlOutcome outcome, in
     const PlRule *rule = &core->config.rules[i];
     uint32_t seq = ++core->historySeq;
     PlHistory *entry = &core->history[(seq-1) % PL_HISTORY];
-    *entry = (PlHistory){.sequence=seq, .time=now, .rule=rule->id, .pin=pin,
+    *entry = (PlHistory){.sequence=seq, .time=now, .utcSeconds=core->clockValid?core->utcSeconds:0, .rule=rule->id, .pin=pin,
                          .value=value, .outcome=outcome, .reason=reason};
     for (unsigned j = 0; j < rule->nodes; ++j) {
         if (rule->tree[j].test <= OR || rule->tree[j].test >= PHONE_CONNECTED) continue;
         unsigned source = rule->tree[j].pin;
+        if (source>=PL_PINS) continue;
         const PlSample *sample = &core->samples[source];
         if (sample->valid) {
             entry->sampledPins |= BIT(source);
@@ -207,12 +264,13 @@ static uint64_t evaluate_rule(PlCore *core, unsigned i, uint64_t now) {
     for (unsigned j = 0; j < r->nodes; ++j) {
         if (r->tree[j].test <= OR || r->tree[j].test >= PHONE_CONNECTED) continue;
         const int pin = r->tree[j].pin;
+        if (pin>=PL_PINS) continue;
         const PlPin *p = &core->config.pins[pin];
         const uint64_t deadline = (p->mode == INPUT ? 10u : p->sample) * 3u + 50u;
         if (now - core->samples[pin].sampled > deadline) stale = true;
     }
     uint32_t levels, events;
-    if (stale || !calculate(r,core->samples,s->leaves,s->initialized,core->connected,
+    if (stale || !calculate(r,core->samples,core->readings,s->leaves,s->initialized,core->connected,
                             core->linkEvent,&levels,&events)) {
         if (s->healthy) {
             record(core, i, now, FAULT, -1, 0, "invalid or stale input");
@@ -227,6 +285,23 @@ static uint64_t evaluate_rule(PlCore *core, unsigned i, uint64_t now) {
     }
     s->leaves = levels;
     s->healthy = true;
+    const PlNode *trigger = r->tree;
+    if (trigger->test >= INTERVAL) {
+        bool due = false;
+        if (trigger->test == INTERVAL) {
+            unsigned from=trigger->high, to=trigger->hysteresis, minute=core->minute;
+            bool allowed = from == to || (core->clockValid &&
+                (from < to ? minute >= from && minute < to : minute >= from || minute < to));
+            if (!s->initialized) s->since = now;
+            if (now-s->since >= trigger->low*1000u) {
+                due = allowed;
+                s->since = now;
+            }
+        } else due = (core->calendarDue & LEAF(i)) != 0;
+        s->initialized = true;
+        if (due && (!r->guard || eval(r->tree,r->guard,levels,0))) queue(core,i,now,false,true);
+        return 0;
+    }
     const bool level = eval(r->tree, 0, levels, 0);
     if (!s->initialized) {
         s->initialized = true;
@@ -289,7 +364,8 @@ static void dispatch(PlCore *core, unsigned index, uint64_t now, uint64_t *claim
     for (unsigned j = 0; j < a->count; ++j)
         if (core->outputs[a->pins[j]].overrideUntil > now) override = true;
     if (override || (pins & blocked)) {
-        record(core, i, now, SUPPRESSED, a->pins[0], 0, override || (pins & timer->excluded)
+        record(core, i, now, SUPPRESSED, a->pins[0], 0, (pins & core->safetyBlocked) ?
+               "maximum ON deadline" : override || (pins & timer->excluded)
                ? "manual override" : pins & faulty ? "input fault" : "higher priority action");
     } else if (pl_ble_action(a->type)) {
         if (core->linkAction)
@@ -311,8 +387,11 @@ static void dispatch(PlCore *core, unsigned index, uint64_t now, uint64_t *claim
         record(core, i, now, DONE, -1, 0, "cancellation processed");
     } else {
         *claimed |= pins;
-        if (pl_execute(core, a, now, false) != PL_OK) {
-            record(core, i, now, FAULT, a->pins[0], 0, "GPIO write failed");
+        PlError result=pl_execute(core,a,now,false);
+        if (result!=PL_OK) {
+            timer->used=false;
+            record(core,i,now,result==PL_BUSY ? SUPPRESSED : FAULT,a->pins[0],0,
+                   result==PL_BUSY ? "output interlock" : "GPIO write failed");
             return;
         }
         for (unsigned j = 0; j < a->count; ++j)
@@ -329,12 +408,21 @@ void pl_automation_tick(PlCore *core, uint64_t now) {
     for (unsigned i = 0; i < core->config.count && !core->critical; ++i)
         faulty |= evaluate_rule(core, i, now);
     if (core->critical) return;
+    core->calendarDue = 0;
     core->inhibited = faulty;
+    faulty |= core->safetyBlocked;
     for (unsigned i = 0; i < PL_TIMERS; ++i) {
         PlTimer *timer = &core->timers[i];
         if (!timer->used) continue;
         const PlRule *rule = &core->config.rules[timer->rule];
         const PlRuleState *state = &core->rules[timer->rule];
+        const PlNode *trigger = rule->tree;
+        if (!core->clockValid && (trigger->test == CALENDAR ||
+            (trigger->test == INTERVAL && trigger->high != trigger->hysteresis))) {
+            timer->used = false;
+            record(core,timer->rule,now,CANCELLED,-1,0,"clock unavailable");
+            continue;
+        }
         const bool holds = timer->latched ? (!rule->guard || eval(rule->tree,rule->guard,state->leaves,0))
                                          : (state->level != timer->otherwise);
         if (!holds) {

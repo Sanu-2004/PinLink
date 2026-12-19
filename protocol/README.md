@@ -96,3 +96,60 @@ pulse restoration. A subsequent activation starts a fresh period. This is
 software timing with dispatcher latency, never a hardware safety interlock.
 Older clients may drop the setting on configuration replacement. Use a
 matching client and verify the applied snapshot before connecting a load.
+
+## Offline configuration version 2
+
+Framing, UUIDs, authentication, sessions, request IDs, replay protection and
+protocol envelope v1 remain unchanged. Negotiate features via get_capabilities.
+See [shared vectors](fixtures/golden.json) and [schema](v1.schema.json).
+An apply_config payload includes configVersion 2 alongside epoch, revision and
+the complete config. Firmware rejects a legacy replacement of an extended
+snapshot with UNSUPPORTED_VERSION. Existing snapshots load with features
+absent and keep their original hash until changed. Never downgrade firmware
+after saving extended fields without first migrating the snapshot.
+
+Pin drivers use the physical pin number as ID and label as the instance name.
+The drivers object maps names to compatible mode and version. Version 1 relay
+uses minSwitchMs and maxOnSeconds. Inversion applies on the pad. Timed safety
+returns logical zero. A servo uses PWM mode, 50 Hz, 14 bits, safeState -1,
+minUs, maxUs and travel. A PWM command or action must specify angle=true for
+a servo and give integer degrees in value. Ordinary duty is rejected. Raw
+ADC endpoint fields rawZero and rawFull are counts. Equal values suppress
+percent. Inputs with no valid sample omit the measurement.
+
+The sensors array has up to six stable one-based slots. Each has id, driver,
+version 1, name, a, b, address and intervalMs. Use a for trigger/data/SDA,
+b for echo/SCL or zero, decimal I2C address or zero. DS18B20 accepts optional
+rom in wire order as 16 lowercase hex digits including CRC. sensorDrivers
+lists supported properties. State rows contain id, valid, ageMs when sampled,
+and physical units for valid samples. In numeric conditions replace pin with
+sensor and property. For integer thresholds, hysteresis and simulated values
+use tenths of C, percent RH, hPa or cm, and whole lux. A simulated input
+object uses sensor, property and value. Optional math codes 1..124 encode
+a leaf-local X. The operator is (code-1) div 31 in order add, subtract,
+multiply, divide. The operand is 1 + (code-1) mod 31. Integer division
+truncates toward zero. NOT uses not=true on level predicates and groups.
+Digital output predicates set output=true and refer to commanded logical
+state. A cycle through active output dependencies rejects the entire draft.
+
+Time and schedule extensions are owner authenticated.
+
+- get_time_status opens a 5 s monotonic probe. sync_time takes utcMs,
+  uncertaintyMs (1..5000) and optional confirm for large corrections.
+  get_time_sources lists available sources. subscribe_time_status adds clock
+  to subscribed state events. The client uses subscribe_inputs too.
+- Time config fields are zone (0 UTC, 1 India, 2 US Eastern, 3 UK, 4 US
+  Pacific), holdHours (1..72, default 24) and noPhoneTime (default false).
+  Optional rtc contains type 1 DS3231 or 2 DS1307, sda, scl, khz and address
+  104. test_rtc reads, write_rtc requires recent BLE sync. Both take {}.
+- countdown uses pin, value 0 or 1, durationMs 1..3600000 and policy
+  restart, extend or ignore. For pause, resume or cancel supply pin and
+  policy. One countdown per pin. State reports remainingMs, paused,
+  timedValue and optional independent offInMs. A write ACK is insufficient.
+- Root WHEN test interval uses seconds 1..65535, startMinute and endMinute
+  (equal disables gating). Calendar uses test calendar, minute 0..1439,
+  days 1..127 with Sunday bit 0, and date zero for recurrence. A one-shot
+  date is (year-2000)*512 + month*32 + day, 2024 through 2099. Use zero
+  duration and no ELSE. Sequence delays and cancellation guards still work.
+- reset_bluetooth takes {}. confirmSeconds 30 means armed only. A fresh
+  physical hold and release is required. Never retry automatically.

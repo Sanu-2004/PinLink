@@ -1,4 +1,16 @@
 {
+  "phase1": {
+    "reconnect": true,
+    "holdHours": 12,
+    "zone": 1,
+    "sensors": [{"id":1,"driver":"dht22","version":1,"name":"Room","a":19,"b":0,"address":0,"intervalMs":2000}],
+    "pins": [{"pin":23,"mode":"output","driver":"relay","driverVersion":1,"minSwitchMs":500,"invert":true,"safeState":0,"disconnectPolicy":"autonomous","maxOnSeconds":30}],
+    "rules": [
+      {"id":1,"name":"Cooling","enabled":true,"priority":1,"offline":true,"when":{"test":"above","sensor":1,"property":"temperature","threshold":260,"hysteresis":10},"then":[{"type":"set","pin":23,"value":1}]},
+      {"id":2,"name":"Evening","enabled":true,"priority":0,"when":{"test":"calendar","minute":1080,"days":127,"date":0},"then":[{"type":"set","pin":23,"value":0}]}
+    ]
+  },
+  "syncTimePayload":{"utcMs":1800000000000,"uncertaintyMs":250,"confirm":false},
   "service": "7aa50001-4de9-475a-a214-29e28b20551d",
   "identity": "7aa50002-4de9-475a-a214-29e28b20551d",
   "command": "7aa50003-4de9-475a-a214-29e28b20551d",

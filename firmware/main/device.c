@@ -1,4 +1,9 @@
 #include "device.h"
+#include "clock_state.h"
+#include "rtc_codec.h"
+#include "driver/i2c.h"
+#include <sys/time.h>
+#include <time.h>
 #include "wire.h"
 #include "bootloader_random.h"
 #include "driver/gpio.h"
@@ -11,6 +16,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "mbedtls/md.h"
@@ -40,8 +46,17 @@ static uint64_t heartbeat, authAfter, authDeadline;
 static unsigned authFailures;
 static bool challenge, authenticated, inputEvents, ruleEvents;
 static char nonceClient[65], nonceServer[65];
-static PlRule simulatedRule;
-static PlSample simulatedInputs[PL_PINS], simulatedPrevious[PL_PINS];
+static uint64_t transferArmed, timeProbe;
+static PlClock wall;
+static bool clockEvents, rtcSource, rtcHealthy;
+static uint64_t rtcAt, rtcSample, rtcNext;
+static const char *const zones[] = {"UTC0","IST-5:30","EST5EDT,M3.2.0,M11.1.0",
+    "GMT0BST,M3.5.0/1,M10.5.0/2","PST8PDT,M3.2.0,M11.1.0"};
+typedef struct {
+    PlRule rule;
+    PlReading sensors[PL_SENSORS], prior[PL_SENSORS];
+    PlSample inputs[PL_PINS], previous[PL_PINS];
+} Simulation;
 static const char *tag = "PinLink";
 
 #ifndef PL_ONBOARD_LED_ACTIVE_LEVEL
@@ -148,6 +163,11 @@ static bool hw_write(void *ctx, int pin, const PlPin *p, int value) {
     const int slot = pwmSlots[pin];
     if (slot < 0) return false;
     uint32_t duty = ((1u << p->resolution)*(uint32_t)value+500)/1000;
+    if (p->driver==SERVO_MODULE) {
+        unsigned us=pl_servo_us(p,value);
+        if (!us) return false;
+        duty=((1u<<p->resolution)*us+10000)/20000;
+    }
     if (!pwmRoutes[pin]) {
         ledc_channel_config_t setup = {.gpio_num=pin,.speed_mode=LEDC_LOW_SPEED_MODE,.channel=slot,
             .intr_type=LEDC_INTR_DISABLE,.timer_sel=slot,.duty=duty,.flags.output_invert=p->invert};
@@ -289,9 +309,33 @@ static char *signed_reply(char *text) {
     return signedText;
 }
 
+#include "sensor_io.h"
 static cJSON *caps_json(void) {
     cJSON *out = cJSON_CreateObject();
     cJSON_AddStringToObject(out,"board","ESP32 DevKit V1 / WROOM-32");
+    cJSON_AddNumberToObject(out,"configVersion",2);
+    cJSON_AddNumberToObject(out,"maxCountdownMs",PL_WAIT_MAX);
+    cJSON_AddNumberToObject(out,"maxIntervalSeconds",65535);
+    cJSON_AddNumberToObject(out,"maxHoldHours",72);
+    cJSON_AddNumberToObject(out,"maxSensors",PL_SENSORS);
+    cJSON *catalog=cJSON_AddObjectToObject(out,"sensorDrivers");
+    for (unsigned type=1;type<=BME_SENSOR;type++) {
+        cJSON *props=cJSON_AddArrayToObject(catalog,pl_sensor_types[type]);
+        for (unsigned j=0;j<PROPERTIES;j++) if (pl_property(type,j))
+            cJSON_AddItemToArray(props,cJSON_CreateString(pl_properties[j]));
+    }
+    cJSON_AddNumberToObject(out,"rtcVersion",1);
+    cJSON_AddNumberToObject(out,"clockVersion",1);
+    cJSON_AddNumberToObject(out,"scheduleVersion",1);
+    cJSON_AddNumberToObject(out,"countdownVersion",1);
+    cJSON *drivers = cJSON_AddObjectToObject(out,"drivers");
+    const char *modes[] = {"unused","input","output","adc","pwm"};
+    for (unsigned i=1;i<DRIVER_COUNT;i++) {
+        cJSON *d = cJSON_AddObjectToObject(drivers,pl_drivers[i]);
+        cJSON_AddStringToObject(d,"mode",modes[pl_driver_modes[i]]);
+        cJSON_AddNumberToObject(d,"version",1);
+    }
+    cJSON_AddBoolToObject(out,"pairingReset",true);
     cJSON_AddBoolToObject(out,"phoneTriggers",true);
     cJSON_AddBoolToObject(out,"phoneActions",true);
     if (has_onboard_led()) cJSON_AddNumberToObject(out,"onboardLedPin",onboardLed);
@@ -324,11 +368,182 @@ static cJSON *caps_json(void) {
     return out;
 }
 
+// Bus pins are validated and excluded from GPIO dispatch by pl_validate.
+static bool rtc_transfer(bool write, uint64_t now) {
+    const PlConfig *cfg=&pl_core.config;
+    rtcHealthy=false;
+    rtcAt=now;
+    rtcNext=now+60000;
+    if (!cfg->rtc) return false;
+    i2c_config_t bus={.mode=I2C_MODE_MASTER,.sda_io_num=cfg->sda,.scl_io_num=cfg->scl,
+        .master.clk_speed=cfg->busKhz*1000u};
+    if (i2c_param_config(I2C_NUM_0,&bus)!=ESP_OK ||
+        i2c_driver_install(I2C_NUM_0,I2C_MODE_MASTER,0,0,0)!=ESP_OK) return false;
+    uint8_t reg=0, data[7], status=0;
+    bool ok=true;
+    if (cfg->rtc==1) {
+        reg=15;
+        ok=i2c_master_write_read_device(0,104,&reg,1,&status,1,5)==ESP_OK;
+    }
+    if (ok && write) {
+        time_t seconds=(wall.utc+now-wall.at)/1000;
+        struct tm utc;
+        ok=gmtime_r(&seconds,&utc)!=NULL && utc.tm_year>=124 && utc.tm_year<=199;
+        if (ok) {
+            uint8_t bytes[]={0,pl_bcd(utc.tm_sec),pl_bcd(utc.tm_min),pl_bcd(utc.tm_hour),
+                pl_bcd(utc.tm_wday+1),pl_bcd(utc.tm_mday),pl_bcd(utc.tm_mon+1),pl_bcd(utc.tm_year-100)};
+            ok=i2c_master_write_to_device(0,104,bytes,sizeof bytes,5)==ESP_OK;
+        }
+        if (ok && cfg->rtc==1) {
+            uint8_t clear[]={15,status&0x7f};
+            ok=i2c_master_write_to_device(0,104,clear,2,5)==ESP_OK &&
+                i2c_master_write_read_device(0,104,&reg,1,&status,1,5)==ESP_OK;
+        }
+    }
+    reg=0;
+    if (ok) ok=i2c_master_write_read_device(0,104,&reg,1,data,7,5)==ESP_OK;
+    i2c_driver_delete(0);
+    gpio_reset_pin(cfg->sda);
+    gpio_reset_pin(cfg->scl);
+    rtcSample=ok ? pl_rtc_decode(data,status) : 0;
+    if (write && rtcSample) {
+        uint64_t expected=wall.utc+now-wall.at;
+        if (rtcSample+2000<expected || rtcSample>expected+2000) rtcSample=0;
+    }
+    rtcHealthy=rtcSample!=0;
+    return rtcHealthy;
+}
+
+static void rtc_fallback(uint64_t now) {
+    if (sampling || !pl_core.config.rtc || now<rtcNext || wall.discrepancy || wall.failed) return;
+    if (wall.utc && now-wall.at < (pl_core.config.holdHours ? pl_core.config.holdHours : 24)*3300000u) return;
+    if (!rtc_transfer(false,now)) return;
+    if (wall.utc && (rtcSample>wall.utc+now-wall.at+300000 ||
+        rtcSample+300000<wall.utc+now-wall.at)) { rtcHealthy=false; return; }
+    if (pl_clock_offer(&wall,now,rtcSample,1500,false)) {
+        struct timeval tv={.tv_sec=rtcSample/1000};
+        wall.failed=settimeofday(&tv,NULL)!=0;
+        rtcSource=true;
+    }
+}
+
+static bool local_clock(uint64_t now, struct tm *local) {
+    static int selected = -1;
+    if (!pl_time_valid(&wall,now,pl_core.config.holdHours)) return false;
+    if (selected != pl_core.config.zone) {
+        if (setenv("TZ",zones[pl_core.config.zone],1)) return false;
+        tzset();
+        selected = pl_core.config.zone;
+    }
+    time_t seconds = (wall.utc + now - wall.at) / 1000;
+    return localtime_r(&seconds,local) != NULL;
+}
+
+// One checkpoint covers all rules due at a local minute, including DST folds.
+static void calendar_tick(uint64_t now) {
+    static PlCalendarCursor cursor;
+    static uint32_t checkpoint;
+    struct tm local;
+    pl_core.clockValid = local_clock(now,&local);
+    if (!pl_core.clockValid) {
+        cursor.local = 0;
+        return;
+    }
+    pl_core.utcSeconds=(wall.utc+now-wall.at)/1000;
+    unsigned date = (local.tm_year-100)*512+(local.tm_mon+1)*32+local.tm_mday;
+    pl_core.minute = local.tm_hour*60+local.tm_min;
+    uint32_t key = date*1440+pl_core.minute;
+    uint64_t utc = (wall.utc + now-wall.at)/60000;
+    if (!pl_advance_minute(&cursor,pl_core.config.zone,key,utc,local.tm_sec,checkpoint)) return;
+    uint32_t mask = 0;
+    for (unsigned i=0;i<pl_core.config.count;i++) {
+        const PlRule *r = &pl_core.config.rules[i];
+        const PlNode *n = r->tree;
+        if (r->enabled && n->test == CALENDAR && n->low == pl_core.minute &&
+            (n->high ? n->high == date : (n->pin & (1u<<local.tm_wday)) != 0))
+            mask |= UINT32_C(1)<<i;
+    }
+    if (!mask) return;
+    esp_err_t err = nvs_get_u32(identity,"calendar",&checkpoint);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) { wall.failed=true; return; }
+    if (key <= checkpoint) return;
+    if (nvs_set_u32(identity,"calendar",key) != ESP_OK || nvs_commit(identity) != ESP_OK) {
+        wall.failed=true;
+        return;
+    }
+    checkpoint = key;
+    pl_core.calendarDue = mask;
+}
+
+static cJSON *time_status(uint64_t now) {
+    struct tm local;
+    bool valid = local_clock(now,&local);
+    uint64_t age = now - wall.at;
+    bool fresh = (authenticated || rtcSource) && age < 60000;
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddBoolToObject(out,"valid",valid);
+    cJSON_AddStringToObject(out,"state",wall.failed || wall.discrepancy ? "ERROR" :
+        !wall.utc ? "UNSYNCHRONIZED" : !valid ? "STALE" : fresh ? "SYNCHRONIZED" : "HOLDOVER");
+    cJSON_AddStringToObject(out,"source",!wall.utc ? "None" : fresh ? (rtcSource ? "RTC" : "BLE") : "Internal");
+    if (pl_core.config.rtc) {
+        cJSON_AddStringToObject(out,"rtc",!rtcAt ? "Untested" : rtcHealthy ? "Read OK" : "Invalid or unreachable");
+        if (rtcHealthy) cJSON_AddNumberToObject(out,"rtcSampleMs",rtcSample);
+    }
+    cJSON_AddBoolToObject(out,"discrepancy",wall.discrepancy);
+    cJSON_AddNumberToObject(out,"zone",pl_core.config.zone);
+    if (wall.utc) {
+        cJSON_AddNumberToObject(out,"lastSyncMs",wall.utc);
+        cJSON_AddNumberToObject(out,"ageMs",age);
+        cJSON_AddNumberToObject(out,"uncertaintyMs",wall.uncertainty + age/5000);
+    }
+    if (valid) {
+        char text[32];
+        strftime(text,sizeof text,"%Y-%m-%d %H:%M:%S",&local);
+        cJSON_AddStringToObject(out,"local",text);
+        cJSON_AddNumberToObject(out,"utcMs",wall.utc + age);
+    }
+    return out;
+}
+
+static const char *sync_phone(const cJSON *payload, uint64_t now) {
+    const cJSON *stamp = pl_field(payload,"utcMs");
+    int uncertainty;
+    bool confirm;
+    if (!timeProbe || now - timeProbe > 5000 || !cJSON_IsNumber(stamp) ||
+        !(stamp->valuedouble >= 1704067200000.0 && stamp->valuedouble < 4102444800000.0) ||
+        (double)(uint64_t)stamp->valuedouble != stamp->valuedouble ||
+        !pl_int(payload,"uncertaintyMs",1,5000,0,&uncertainty) ||
+        !pl_bool(payload,"confirm",false,&confirm)) return "INVALID_PAYLOAD";
+    uint64_t utc = stamp->valuedouble;
+    if (now-timeProbe > (unsigned)uncertainty) uncertainty = now-timeProbe;
+    timeProbe = 0;
+    if (!pl_clock_offer(&wall,now,utc,uncertainty,confirm))
+        return wall.discrepancy ? NULL : "BUSY";
+    rtcSource=false;
+    struct timeval tv = {.tv_sec=utc/1000,.tv_usec=(utc%1000)*1000};
+    wall.failed = settimeofday(&tv,NULL) != 0;
+    return wall.failed ? "HARDWARE_ERROR" : NULL;
+}
+
 static cJSON *state_json(uint64_t now) {
     cJSON *out = cJSON_CreateObject();
     cJSON_AddStringToObject(out,"bootId",pl_boot_id);
     cJSON_AddNumberToObject(out,"timeMs",now);
     cJSON_AddBoolToObject(out,"fault",pl_core.critical);
+    if (clockEvents) cJSON_AddItemToObject(out,"clock",time_status(now));
+    cJSON *sensors=cJSON_AddArrayToObject(out,"sensors");
+    for (unsigned i=0;i<PL_SENSORS;i++) {
+        const PlSensor *sensor=&pl_core.config.sensors[i];
+        if (!sensor->type) continue;
+        const PlReading *reading=&pl_core.readings[i];
+        cJSON *row=cJSON_CreateObject();
+        cJSON_AddItemToArray(sensors,row);
+        cJSON_AddNumberToObject(row,"id",i+1);
+        cJSON_AddBoolToObject(row,"valid",reading->valid);
+        if (reading->sampled) cJSON_AddNumberToObject(row,"ageMs",now-reading->sampled);
+        for (unsigned j=0;j<PROPERTIES;j++) if (reading->valid && pl_property(sensor->type,j))
+            cJSON_AddNumberToObject(row,pl_properties[j],reading->values[j]/(j==LUX?1.0:10.0));
+    }
     cJSON *pins = cJSON_AddArrayToObject(out,"pins");
     for (int i = 0; i < PL_PINS; ++i) {
         const PlPin *p = &pl_core.config.pins[i];
@@ -339,6 +554,13 @@ static cJSON *state_json(uint64_t now) {
         if (p->mode == OUTPUT || p->mode == PWM) {
             const PlOutput *o = &pl_core.outputs[i];
             cJSON_AddNumberToObject(pin,"value",o->value);
+            if (o->timed) {
+                cJSON_AddBoolToObject(pin,"paused",o->pausedMs!=0);
+                cJSON_AddNumberToObject(pin,"timedValue",o->timedValue);
+                cJSON_AddNumberToObject(pin,"remainingMs",o->pausedMs ? o->pausedMs :
+                    o->pulseUntil>now ? o->pulseUntil-now : 0);
+            }
+            if (o->offAt > now) cJSON_AddNumberToObject(pin,"offInMs",o->offAt-now);
             cJSON_AddBoolToObject(pin,"fault",o->fault || (pl_core.inhibited & (UINT64_C(1)<<i)));
             cJSON_AddBoolToObject(pin,"owned",(pl_core.owned & (UINT64_C(1)<<i)) != 0);
             cJSON_AddNumberToObject(pin,"overrideMs",o->overrideUntil > now ? o->overrideUntil-now : 0);
@@ -346,9 +568,16 @@ static cJSON *state_json(uint64_t now) {
             const PlSample *s = &pl_core.samples[i];
             if (s->valid) {
                 cJSON_AddNumberToObject(pin,"value",s->value);
+                int percent = pl_percent(p,s->raw);
+                if (percent >= 0) cJSON_AddNumberToObject(pin,"percent",percent);
+                cJSON_AddNumberToObject(pin,"ageMs",now-s->sampled);
                 if (p->mode == ADC && s->mv >= 0) cJSON_AddNumberToObject(pin,"mV",s->mv);
             }
             cJSON_AddBoolToObject(pin,"valid",s->valid);
+            if (p->driver==PIR_MODULE && s->valid && s->motionAt) {
+                cJSON_AddNumberToObject(pin,"lastMotionMs",s->motionAt);
+                cJSON_AddNumberToObject(pin,"inactiveMs",s->value?0:now-s->inactiveAt);
+            }
         }
     }
     return out;
@@ -367,9 +596,15 @@ static cJSON *rule_status(uint64_t now) {
             if (pl_core.timers[j].used && pl_core.timers[j].rule == i) pending++;
         cJSON_AddNumberToObject(rule,"id",r->id);
         cJSON_AddStringToObject(rule,"status",!r->enabled ? "disabled" : pl_core.critical ? "fault" :
-                                !s->healthy ? "waiting for inputs" : pending ? "pending" :
+                                (!pl_core.clockValid && (r->tree->test == CALENDAR ||
+                                (r->tree->test == INTERVAL && r->tree->high != r->tree->hysteresis))) ?
+                                "waiting for clock" : !s->healthy ? "waiting for inputs" : pending ? "pending" :
                                 s->coolUntil > now ? "cooldown" : "armed");
         cJSON_AddNumberToObject(rule,"pending",pending);
+        if (r->enabled && r->tree->test==INTERVAL && s->initialized) {
+            uint64_t due=s->since+r->tree->low*1000u;
+            cJSON_AddNumberToObject(rule,"intervalRemainingMs",due>now ? due-now : 0);
+        }
         if (s->last) cJSON_AddNumberToObject(rule,"lastMs",s->last);
     }
     return out;
@@ -391,6 +626,7 @@ static cJSON *history_json(uint32_t after) {
         cJSON_AddNumberToObject(row,"seq",seq);
         cJSON_AddNumberToObject(row,"ruleId",entry->rule);
         cJSON_AddNumberToObject(row,"timeMs",entry->time);
+        if (entry->utcSeconds) cJSON_AddNumberToObject(row,"utcSeconds",entry->utcSeconds);
         cJSON_AddStringToObject(row,"outcome",outcomes[entry->outcome]);
         cJSON_AddStringToObject(row,"reason",entry->reason);
         if (entry->pin >= 0) {
@@ -408,41 +644,63 @@ static cJSON *history_json(uint32_t after) {
     return out;
 }
 
-static const char *simulation_samples(const cJSON *values, PlSample *samples) {
+static const char *simulation_samples(const cJSON *values, PlSample *samples, PlReading *readings) {
+    memset(readings,0,sizeof(PlReading)*PL_SENSORS);
     memset(samples,0,sizeof(PlSample)*PL_PINS);
     const cJSON *value;
     if (!cJSON_IsArray(values)) return "INVALID_PAYLOAD";
     cJSON_ArrayForEach(value,values) {
         int pin, raw, mv;
+        if (pl_field(value,"sensor")) {
+            int id;
+            const char *property=pl_string(value,"property");
+            if (!property || !pl_int(value,"sensor",1,PL_SENSORS,0,&id) ||
+                !pl_int(value,"value",-1000,65535,-2000,&raw)) return "INVALID_PAYLOAD";
+            unsigned j=0;
+            while (j<PROPERTIES && strcmp(property,pl_properties[j])) j++;
+            if (!pl_property(pl_core.config.sensors[id-1].type,j)) return "INVALID_PAYLOAD";
+            readings[id-1].valid=true;
+            readings[id-1].values[j]=raw;
+            continue;
+        }
         if (!pl_int(value,"pin",0,39,-1,&pin) || samples[pin].valid ||
             !pl_int(value,"value",0,4095,-1,&raw) || !pl_int(value,"mV",-1,3300,-1,&mv))
             return "INVALID_PAYLOAD";
-        if ((pl_core.config.pins[pin].mode == INPUT && raw > 1) ||
-            (pl_core.config.pins[pin].mode != INPUT && pl_core.config.pins[pin].mode != ADC))
+        if ((pl_core.config.pins[pin].mode != ADC && raw > 1) ||
+            (pl_core.config.pins[pin].mode != INPUT && pl_core.config.pins[pin].mode != OUTPUT && pl_core.config.pins[pin].mode != ADC))
             return "INVALID_MODE";
         samples[pin] = (PlSample){.valid=true,.value=raw,.raw=raw,.mv=mv};
     }
     return NULL;
 }
 
-static const char *simulate(const cJSON *payload, cJSON **result) {
-    PlRule *r = &simulatedRule;
+static const char *dry_run(const cJSON *payload, cJSON **result, Simulation *scratch) {
+    PlSample *simulatedInputs = scratch->inputs, *simulatedPrevious = scratch->previous;
+    PlRule *r = &scratch->rule;
     memset(r,0,sizeof *r);
     if (!pl_rule_json(pl_field(payload,"rule"),r)) return "INVALID_PAYLOAD";
     r->enabled = true;
     PlError error = pl_validate_rule(&pl_core.config,pl_core.caps,r);
     if (error != PL_OK) return pl_error(error);
     const cJSON *previous = pl_field(payload,"previous");
-    const char *problem = simulation_samples(pl_field(payload,"inputs"),simulatedInputs);
-    if (!problem && previous) problem = simulation_samples(previous,simulatedPrevious);
+    const char *problem = simulation_samples(pl_field(payload,"inputs"),simulatedInputs,scratch->sensors);
+    if (!problem && previous) problem = simulation_samples(previous,simulatedPrevious,scratch->prior);
     if (problem) return problem;
-    bool valid, edge, matched = pl_simulate(r,previous ? simulatedPrevious : NULL,simulatedInputs,&valid,&edge);
+    bool valid, edge, matched = pl_simulate_readings(r,previous ? simulatedPrevious : NULL,simulatedInputs,scratch->prior,scratch->sensors,&valid,&edge);
     *result = cJSON_CreateObject();
     cJSON_AddBoolToObject(*result,"simulated",true);
     cJSON_AddBoolToObject(*result,"valid",valid);
     cJSON_AddBoolToObject(*result,"matched",matched);
     cJSON_AddBoolToObject(*result,"edge",edge);
     return NULL;
+}
+
+static const char *simulate(const cJSON *payload, cJSON **result) {
+    Simulation *scratch = malloc(sizeof *scratch);
+    if (!scratch) return "RESOURCE_EXHAUSTED";
+    const char *error = dry_run(payload,result,scratch);
+    free(scratch);
+    return error;
 }
 
 static const char *authorise(const char *op, const cJSON *payload, cJSON **result, uint64_t now) {
@@ -514,6 +772,64 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
     if (!strcmp(op,"hello") || !strcmp(op,"authenticate"))
         return authenticated ? "BUSY" : authorise(op,payload,result,now);
     if (!authenticated) return "UNAUTHORIZED";
+    if (!strcmp(op,"countdown")) {
+        static const char *const policies[]={"restart","extend","ignore","pause","resume","cancel"};
+        const char *policy=pl_string(payload,"policy");
+        int pin,value,ms;
+        if (!policy || !pl_int(payload,"pin",0,39,-1,&pin) ||
+            !pl_int(payload,"value",0,1,1,&value) ||
+            !pl_int(payload,"durationMs",0,PL_WAIT_MAX,0,&ms)) return "INVALID_PAYLOAD";
+        unsigned index=0;
+        while (index<=TIMER_CANCEL && strcmp(policy,policies[index])) index++;
+        PlError err=pl_countdown(&pl_core,pin,value,ms,index,now);
+        if (err!=PL_OK) return pl_error(err);
+        *result=state_json(now);
+        return NULL;
+    }
+    if (!strcmp(op,"get_time_status")) {
+        timeProbe = now;
+        *result = time_status(now);
+        return NULL;
+    }
+    if (!strcmp(op,"test_rtc") || !strcmp(op,"write_rtc")) {
+        bool write=!strcmp(op,"write_rtc");
+        if (!pl_core.config.rtc || payload->child) return "INVALID_PAYLOAD";
+        if (sampling) return "BUSY";
+        if (rtcAt && now-rtcAt<2000) return "BUSY";
+        if (write && (rtcSource || !pl_time_valid(&wall,now,pl_core.config.holdHours) ||
+                      now-wall.at>60000)) return "INVALID_PAYLOAD";
+        bool ok=rtc_transfer(write,now);
+        if (write && !ok) return "HARDWARE_ERROR";
+        *result=time_status(now);
+        return NULL;
+    }
+    if (!strcmp(op,"get_time_sources")) {
+        *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(*result,"ble",true);
+        cJSON_AddBoolToObject(*result,"internal",true);
+        cJSON_AddBoolToObject(*result,"rtc",pl_core.config.rtc!=0);
+        return NULL;
+    }
+    if (!strcmp(op,"subscribe_time_status")) {
+        if (!pl_bool(payload,"enabled",true,&clockEvents)) return "INVALID_PAYLOAD";
+        *result = time_status(now);
+        return NULL;
+    }
+    if (!strcmp(op,"sync_time")) {
+        const char *problem = sync_phone(payload,now);
+        if (problem) return problem;
+        *result = time_status(now);
+        return NULL;
+    }
+    if (!strcmp(op,"reset_bluetooth")) {
+        if (payload->child) return "INVALID_PAYLOAD";
+        if (!owned || generation != pl_ble_session()) return "UNAUTHORIZED";
+        *result = cJSON_CreateObject();
+        if (!*result || !cJSON_AddNumberToObject(*result,"confirmSeconds",30))
+            return "RESOURCE_EXHAUSTED";
+        transferArmed = now;
+        return NULL;
+    }
     if (!strcmp(op,"factory_reset")) {
         if (payload->child) return "INVALID_PAYLOAD";
         if (!mark_reset(RESET_FACTORY)) return "STORAGE_ERROR";
@@ -539,9 +855,30 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
             return "INVALID_PAYLOAD";
         const uint64_t expected = (uint64_t)revision->valuedouble;
         if ((double)expected != revision->valuedouble) return "INVALID_PAYLOAD";
+        int version;
+        if (!pl_int(payload,"configVersion",1,2,1,&version)) return "UNSUPPORTED_VERSION";
+        if (version<2) {
+            const PlConfig *old=&pl_core.config;
+            for (unsigned i=0;i<PL_SENSORS;i++) if (old->sensors[i].type) return "UNSUPPORTED_VERSION";
+            if (old->rtc || old->zone || old->noPhoneTime || (old->holdHours && old->holdHours!=24))
+                return "UNSUPPORTED_VERSION";
+            for (unsigned i=0;i<PL_PINS;i++)
+                if (old->pins[i].driver || old->pins[i].maxOnSeconds) return "UNSUPPORTED_VERSION";
+            for (unsigned i=0;i<old->count;i++)
+                for (unsigned j=0;j<old->rules[i].nodes;j++) {
+                    const PlNode *n=&old->rules[i].tree[j];
+                    if (n->negate || (n->test>OR && n->count) || n->test>=INTERVAL) return "UNSUPPORTED_VERSION";
+                }
+        }
+        if (sampling) { quietUntil=now+250; return "BUSY"; }
         PlError error = pl_commit(pl_field(payload,"config"),epoch,expected);
         if (error != PL_OK) return pl_error(error);
         pl_ble_policy(pl_core.config.reconnect);
+        quietUntil=0;
+        memset(dueSensor,0,sizeof dueSensor);
+        memset(converting,0,sizeof converting);
+        rtcAt=rtcNext=0;
+        rtcHealthy=false;
         *result = pl_snapshot();
     } else if (!strcmp(op,"manual_override")) {
         int pin, ms;
@@ -557,7 +894,11 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
         historySent = pl_core.historySeq;
     } else if (!strcmp(op,"get_info")) {
         *result = cJSON_CreateObject();
-        cJSON_AddStringToObject(*result,"firmware","1.0.0");
+        cJSON_AddStringToObject(*result,"firmware","2.0.0");
+        cJSON_AddNumberToObject(*result,"heapFree",heap_caps_get_free_size(MALLOC_CAP_8BIT));
+        cJSON_AddNumberToObject(*result,"largestBlock",heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        cJSON_AddNumberToObject(*result,"dispatchStackFreeMin",uxTaskGetStackHighWaterMark(NULL));
+        cJSON_AddNumberToObject(*result,"sensorStackFreeMin",uxTaskGetStackHighWaterMark(sensorTask));
         cJSON_AddStringToObject(*result,"name",pl_device_name);
         cJSON_AddStringToObject(*result,"deviceId",pl_device_id);
         cJSON_AddStringToObject(*result,"state",pl_ble_state());
@@ -645,6 +986,9 @@ static void process_connection(uint64_t now) {
     free(lastReply);
     lastReply = NULL;
     eventSeq = lastChanged = 0;
+    clockEvents = false;
+    timeProbe = 0;
+    transferArmed = 0;
     challenge = authenticated = inputEvents = ruleEvents = false;
     explicit_bzero(sessionKey,sizeof sessionKey);
     explicit_bzero(secret,sizeof secret);
@@ -664,7 +1008,11 @@ static void reset_device(uint8_t kind) {
         const esp_err_t error = nvs_erase_key(identity,keys[i]);
         if (error != ESP_ERR_NVS_NOT_FOUND) ESP_ERROR_CHECK(error);
     }
-    if (kind == RESET_FACTORY) ESP_ERROR_CHECK(pl_reset_config() ? ESP_OK : ESP_FAIL);
+    if (kind == RESET_FACTORY) {
+        esp_err_t err = nvs_erase_key(identity,"calendar");
+        if (err != ESP_ERR_NVS_NOT_FOUND) ESP_ERROR_CHECK(err);
+        ESP_ERROR_CHECK(pl_reset_config() ? ESP_OK : ESP_FAIL);
+    }
     ESP_ERROR_CHECK(nvs_set_u8(identity,"pair_next",kind == RESET_BLUETOOTH));
     ESP_ERROR_CHECK(nvs_commit(identity));
     ESP_ERROR_CHECK(nvs_erase_key(identity,"reset_pending"));
@@ -719,7 +1067,9 @@ static void touch_tick(uint64_t now) {
         if (pressed) touchDown = now;
         else {
             const uint64_t duration = now-touchDown;
-            if (!resetPending && duration >= 6000) reset_device(RESET_BLUETOOTH);
+            const bool confirmed = authenticated && generation == pl_ble_session() &&
+                pl_transfer_confirmed(transferArmed,touchDown,now);
+            if (!resetPending && (confirmed || duration >= 6000)) reset_device(RESET_BLUETOOTH);
             else if (!resetPending && duration >= 1000) pl_ble_window(true);
         }
     }
@@ -759,6 +1109,7 @@ void app_main(void) {
     pl_requests = xQueueCreate(2,sizeof(PlMessage));
     ESP_ERROR_CHECK(pl_requests && pl_ble_init() ? ESP_OK : ESP_FAIL);
     if (resetPending) reset_device(resetPending);
+    ESP_ERROR_CHECK(sensor_init() ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(pl_load_config() ? ESP_OK : ESP_FAIL);
     pl_ble_policy(pl_core.config.reconnect);
     uint8_t pairNext = 0;
@@ -773,6 +1124,9 @@ void app_main(void) {
         if (resetAt && now >= resetAt) reset_device(RESET_FACTORY);
         process_connection(now);
         if (now >= nextTick) {
+            rtc_fallback(now);
+            sensor_tick(now);
+            calendar_tick(now);
             pl_tick(&pl_core,now);
             if (!pl_core.critical && pl_core.linkAction) {
                 pl_ble_rule_action(pl_core.linkAction);
@@ -795,6 +1149,7 @@ void app_main(void) {
         if (authenticated && now >= heartbeat) {
             heartbeat = now+500;
             if (inputEvents && !send_event("state",state_json(now))) lastChanged++;
+            if (clockEvents && !inputEvents) send_event("time",time_status(now));
             if (ruleEvents && historySent != pl_core.historySeq &&
                 send_event("rules",history_json(historySent))) historySent = pl_core.historySeq;
         }

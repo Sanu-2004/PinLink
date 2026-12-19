@@ -90,7 +90,7 @@ static const char *pulls[] = {"none","up","down",NULL};
 static const char *policies[] = {"safe","hold","autonomous",NULL};
 static const char *tests[] = {"and","or","low","high","rising","falling","above","below",
                               "crossAbove","crossBelow","inside","outside",
-                              "phoneConnected","phoneDisconnected",NULL};
+                              "phoneConnected","phoneDisconnected","interval","calendar",NULL};
 static const char *actions[] = {"set","toggle","pulse","pwm","group","cancel",
                                 "bleReconnect","bleDisconnect",NULL};
 static const char *units[] = {"raw","mV",NULL};
@@ -120,6 +120,17 @@ static bool pin_json(const cJSON *json, PlPin *p) {
     int n;
     if (!label(json,"label",p->label,sizeof p->label,false)) return false;
     ENUM(p->mode,"mode",modes,-1);
+    ENUM(p->driver,"driver",pl_drivers,RAW_PIN);
+    if (p->driver && !pl_int(json,"driverVersion",1,1,0,&n)) return false;
+    NUM(p->minSwitchMs,"minSwitchMs",0,60000,0);
+    if (p->driver==SERVO_MODULE) {
+        NUM(p->zero,"minUs",500,2500,0);
+        NUM(p->full,"maxUs",500,2500,0);
+        NUM(p->travel,"travel",1,180,0);
+    } else {
+        NUM(p->zero,"rawZero",0,4095,0);
+        NUM(p->full,"rawFull",0,4095,0);
+    }
     ENUM(p->pull,"pull",pulls,FLOATING);
     ENUM(p->disconnect,"disconnectPolicy",policies,SAFE);
     NUM(p->safe,"safeState",-1,1000,0);
@@ -139,6 +150,7 @@ static bool node_json(const cJSON *json, PlRule *r, unsigned depth) {
     PlNode *node = &r->tree[r->nodes++];
     int n;
     ENUM(node->test,"test",tests,-1);
+    BOOL(node->negate,"not",false);
     if (node->test <= OR) {
         const cJSON *children = pl_field(json,"children");
         if (!cJSON_IsArray(children)) return false;
@@ -147,6 +159,25 @@ static bool node_json(const cJSON *json, PlRule *r, unsigned depth) {
             if (++node->count > 16 || !node_json(child,r,depth+1)) return false;
         }
         if (node->count < 2) return false;
+    } else if (node->test == INTERVAL) {
+        NUM(node->low,"seconds",1,65535,0);
+        NUM(node->high,"startMinute",0,1439,0);
+        NUM(node->hysteresis,"endMinute",0,1439,0);
+    } else if (node->test == CALENDAR) {
+        NUM(node->low,"minute",0,1439,-1);
+        NUM(node->pin,"days",1,127,127);
+        NUM(node->high,"date",0,51199,0);
+    } else if (pl_field(json,"sensor")) {
+        int id,property=choice(json,"property",pl_properties,-1);
+        if (node->test<ABOVE || node->test>OUTSIDE || property<0 ||
+            !pl_int(json,"sensor",1,PL_SENSORS,0,&id)) return false;
+        node->pin=PL_PINS+(id-1)*PROPERTIES+property;
+        int offset=property==TEMPERATURE ? 1000:0;
+        if (!pl_int(json,"threshold",-offset,65535-offset,-9999,&n)) return false;
+        node->low=n+offset;
+        if (!pl_int(json,"upper",-offset,65535-offset,0,&n)) return false;
+        node->high=n+offset;
+        NUM(node->hysteresis,"hysteresis",0,65535,0);
     } else if (node->test >= PHONE_CONNECTED) {
         if (pl_field(json,"pin") || pl_field(json,"threshold") || pl_field(json,"upper") ||
             pl_field(json,"hysteresis") || pl_field(json,"unit") || pl_field(json,"children"))
@@ -157,6 +188,14 @@ static bool node_json(const cJSON *json, PlRule *r, unsigned depth) {
         NUM(node->high,"upper",0,4095,0);
         NUM(node->hysteresis,"hysteresis",0,4095,0);
         ENUM(node->mv,"unit",units,0);
+    }
+    if (pl_field(json,"output")) {
+        if (node->test<LOW || node->test>FALLING || !cJSON_IsTrue(pl_field(json,"output"))) return false;
+        node->count=255;
+    }
+    if (pl_field(json,"math")) {
+        if (node->test<ABOVE || node->test>OUTSIDE) return false;
+        NUM(node->count,"math",1,124,0);
     }
     node->end = r->nodes;
     return true;
@@ -173,6 +212,8 @@ bool pl_action_json(const cJSON *json, PlAction *a) {
     int n;
     if (!cJSON_IsObject(json)) return false;
     ENUM(a->type,"type",actions,-1);
+    BOOL(a->angle,"angle",false);
+    if (a->angle && a->type!=DUTY) return false;
     NUM(a->delay,"delayMs",0,PL_WAIT_MAX,0);
     NUM(a->name,"pendingId",0,65535,0);
     NUM(a->width,"widthMs",0,PL_PULSE_MAX,0);
@@ -232,7 +273,36 @@ PlError pl_config_json(const cJSON *json, PlConfig *cfg) {
     const cJSON *pins = pl_field(json,"pins"), *rules = pl_field(json,"rules");
     if (!cJSON_IsArray(pins) || !cJSON_IsArray(rules) || !pl_bool(json,"reconnect",false,&cfg->reconnect))
         return PL_INVALID_PAYLOAD;
+    int hours, zone;
+    if (!pl_int(json,"holdHours",1,72,24,&hours) || !pl_int(json,"zone",0,4,0,&zone) ||
+        !pl_bool(json,"noPhoneTime",false,&cfg->noPhoneTime)) return PL_INVALID_PAYLOAD;
+    cfg->holdHours = hours;
+    cfg->zone = zone;
+    const cJSON *rtc=pl_field(json,"rtc");
+    if (rtc) {
+        int type,sda,scl,khz,address;
+        if (!cJSON_IsObject(rtc) || !pl_int(rtc,"type",1,2,0,&type) ||
+            !pl_int(rtc,"sda",0,39,-1,&sda) || !pl_int(rtc,"scl",0,39,-1,&scl) ||
+            !pl_int(rtc,"khz",100,400,100,&khz) || !pl_int(rtc,"address",104,104,104,&address))
+            return PL_INVALID_PAYLOAD;
+        cfg->rtc=type; cfg->sda=sda; cfg->scl=scl; cfg->busKhz=khz;
+    }
     const cJSON *item;
+    const cJSON *sensors=pl_field(json,"sensors");
+    if (sensors && !cJSON_IsArray(sensors)) return PL_INVALID_PAYLOAD;
+    cJSON_ArrayForEach(item,sensors) {
+        int id,a,b,address,interval,version;
+        int type=choice(item,"driver",pl_sensor_types,-1);
+        if (type<=0 || !pl_int(item,"id",1,PL_SENSORS,0,&id) ||
+            !pl_int(item,"version",1,1,0,&version) || !pl_int(item,"a",0,39,-1,&a) ||
+            !pl_int(item,"b",0,39,0,&b) || !pl_int(item,"address",0,127,0,&address) ||
+            !pl_int(item,"intervalMs",100,60000,2000,&interval)) return PL_INVALID_PAYLOAD;
+        PlSensor *s=&cfg->sensors[id-1];
+        if (s->type || !label(item,"name",s->name,sizeof s->name,true)) return PL_INVALID_PAYLOAD;
+        s->type=type; s->a=a; s->b=b; s->address=address; s->interval=interval;
+        if (pl_field(item,"rom") && (type!=DS18_SENSOR || !pl_unhex(s->rom,pl_string(item,"rom"),8) ||
+            !s->rom[0])) return PL_INVALID_PAYLOAD;
+    }
     cJSON_ArrayForEach(item,pins) {
         int pin;
         if (!pl_int(item,"pin",0,39,-1,&pin) || cfg->pins[pin].mode) return PL_INVALID_PIN;
@@ -254,10 +324,29 @@ static cJSON *node_to_json(const PlNode *tree, unsigned i) {
     const PlNode *node = &tree[i];
     cJSON *json = cJSON_CreateObject();
     JSTR("test",tests[node->test]);
+    if (node->negate) JBOOL("not",true);
+    if (node->test>OR && node->count==255) JBOOL("output",true);
+    else if (node->test>OR && node->count) JNUM("math",node->count);
     if (node->test <= OR) {
         cJSON *children = cJSON_AddArrayToObject(json,"children");
         for (unsigned j = i+1; j < node->end; j = tree[j].end)
             cJSON_AddItemToArray(children,node_to_json(tree,j));
+    } else if (node->test == INTERVAL) {
+        JNUM("seconds",node->low);
+        JNUM("startMinute",node->high);
+        JNUM("endMinute",node->hysteresis);
+    } else if (node->test == CALENDAR) {
+        JNUM("minute",node->low);
+        JNUM("days",node->pin);
+        JNUM("date",node->high);
+    } else if (node->test < PHONE_CONNECTED && node->pin>=PL_PINS) {
+        unsigned prop=(node->pin-PL_PINS)%PROPERTIES;
+        int offset=prop==TEMPERATURE ? 1000:0;
+        JNUM("sensor",(node->pin-PL_PINS)/PROPERTIES+1);
+        JSTR("property",pl_properties[prop]);
+        JNUM("threshold",node->low-offset);
+        if (node->test>=INSIDE) JNUM("upper",node->high-offset);
+        if (node->hysteresis) JNUM("hysteresis",node->hysteresis);
     } else if (node->test < PHONE_CONNECTED) {
         JNUM("pin",node->pin);
         if (node->test >= ABOVE) {
@@ -276,6 +365,7 @@ static void add_actions(cJSON *arr, const PlAction *list, unsigned count) {
         cJSON *json = cJSON_CreateObject();
         cJSON_AddItemToArray(arr,json);
         JSTR("type",actions[a->type]);
+        if (a->angle) JBOOL("angle",true);
         if (a->delay) JNUM("delayMs",a->delay);
         if (a->name) JNUM("pendingId",a->name);
         if (a->type == PULSE) JNUM("widthMs",a->width);
@@ -296,6 +386,29 @@ static void add_actions(cJSON *arr, const PlAction *list, unsigned count) {
 cJSON *pl_config_to_json(const PlConfig *cfg) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root,"reconnect",cfg->reconnect);
+    if (cfg->rtc) {
+        cJSON *json=cJSON_AddObjectToObject(root,"rtc");
+        JNUM("type",cfg->rtc);
+        JNUM("sda",cfg->sda);
+        JNUM("scl",cfg->scl);
+        JNUM("khz",cfg->busKhz);
+        JNUM("address",104);
+    }
+    if (cfg->holdHours && cfg->holdHours != 24) cJSON_AddNumberToObject(root,"holdHours",cfg->holdHours);
+    if (cfg->zone) cJSON_AddNumberToObject(root,"zone",cfg->zone);
+    if (cfg->noPhoneTime) cJSON_AddBoolToObject(root,"noPhoneTime",true);
+    cJSON *sensors=NULL;
+    for (unsigned i=0;i<PL_SENSORS;i++) {
+        const PlSensor *s=&cfg->sensors[i];
+        if (!s->type) continue;
+        if (!sensors) sensors=cJSON_AddArrayToObject(root,"sensors");
+        cJSON *json=cJSON_CreateObject();
+        cJSON_AddItemToArray(sensors,json);
+        JNUM("id",i+1); JSTR("driver",pl_sensor_types[s->type]); JNUM("version",1);
+        JSTR("name",s->name); JNUM("a",s->a); JNUM("b",s->b);
+        JNUM("address",s->address); JNUM("intervalMs",s->interval);
+        if (s->rom[0]) { char rom[17]; pl_hex(rom,s->rom,8); JSTR("rom",rom); }
+    }
     cJSON *pins = cJSON_AddArrayToObject(root,"pins");
     cJSON *rules = cJSON_AddArrayToObject(root,"rules");
     for (int pin = 0; pin < PL_PINS; ++pin) {
@@ -305,6 +418,17 @@ cJSON *pl_config_to_json(const PlConfig *cfg) {
         cJSON_AddItemToArray(pins,json);
         JNUM("pin",pin);
         JSTR("mode",modes[p->mode]);
+        if (p->driver) {
+            JSTR("driver",pl_drivers[p->driver]);
+            JNUM("driverVersion",1);
+            if (p->driver==RELAY_MODULE) JNUM("minSwitchMs",p->minSwitchMs);
+            if (p->driver==SERVO_MODULE) {
+                JNUM("minUs",p->zero); JNUM("maxUs",p->full); JNUM("travel",p->travel);
+            } else if (p->driver>=POT_MODULE) {
+                JNUM("rawZero",p->zero);
+                JNUM("rawFull",p->full);
+            }
+        }
         if (p->label[0]) JSTR("label",p->label);
         if (p->invert) JBOOL("invert",true);
         if (p->mode == INPUT) {
