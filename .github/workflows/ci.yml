@@ -14,6 +14,7 @@ jobs:
       - run: python -m pip install platformio==6.1.19
       - run: pio run -d firmware
       - run: CC=cc bash scripts/firmware-host.sh
+      - run: python scripts/check-phase1.py
       - uses: actions/upload-artifact@v4
         with:
           name: pinlink-esp32
@@ -46,3 +47,16 @@ jobs:
         with:
           name: pinlink-android
           path: app/build/app/outputs/flutter-apk/app-debug.apk
+
+      - name: Test Android repositories and simulated BLE on API 36
+        timeout-minutes: 25
+        run: |
+          set -eu
+          sdkmanager "emulator" "system-images;android-36;google_apis;x86_64"
+          echo no | avdmanager create avd -n PinLinkCI -k "system-images;android-36;google_apis;x86_64"
+          sudo chown "$(id -un)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd PinLinkCI -port 5568 -no-window -no-snapshot -no-audio -gpu swiftshader_indirect &
+          trap 'adb -s emulator-5568 emu kill || true' EXIT
+          adb -s emulator-5568 wait-for-device
+          until [ "$(adb -s emulator-5568 shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
+          flutter test integration_test -d emulator-5568 --no-pub

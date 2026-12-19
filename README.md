@@ -4,6 +4,7 @@ PinLink connects an Android phone to an original ESP32 DevKit V1 / WROOM-32 over
 The ESP32 owns the GPIO configuration and runs committed automation rules on its
 own. The phone saves device layouts and configuration drafts locally.
 
+- [Configure offline modules, timers, clock and schedules](docs/offline-v2.md)
 - [Pair an Android phone over Bluetooth without a computer](docs/pairing-without-usb.md)
 - [Build, test, flash and sign PinLink from source](docs/build-test-release.md)
 - [Wire the board and perform hardware acceptance](docs/hardware.md)
