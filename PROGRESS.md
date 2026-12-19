@@ -149,7 +149,7 @@ Read PINLINK_V2.md for master contract and Phase 1. Read PINLINK_V2_PHASE2.md fo
 ## Current checkpoint
 - Active phase: Phase 1 (unless user explicitly authorizes Phase 2)
 - Baseline commit / branch: 4713032 main
-- Phase 1 release checkpoint: fb64951 (firmware 87ec67e, interval fix 24ac2ba)
+- Phase 1 release checkpoint: b39febd (app fb64951, production firmware 87ec67e, interval fix 24ac2ba)
 - Phase 1 automated gate: local checks passed, hosted CI unobserved
 - Phase 1 physical acceptance: pending (track separately)
 - Phase 2 authorization: not given in this template; record actual user instruction when received
@@ -286,3 +286,14 @@ d2461ce8bc7e3670f5fcc474a79f5b126819da6422d0ff8fae3ebde04604677b  pinlink-2.0.0-
 e13d95cbb3512eee5ac0910701bc1f619a0d9943e1d2a9afb6719017e8b916df  pinlink-2.0.0-release-unsigned.apk
 e73b65a979e6d012660fc1ebd9f14feaf7a94545126576cebda9f4fc9175b6c4  pinlink-2.0.0-separate-test.apk
 ~~~
+
+### 2026-12-20 Phase 1 release checkpoint, live owner and timing evidence
+
+- The earlier failed discovery entry remains historical. COM3 confirmed READY and the existing Android 1.0 app showed PinLink-ac83 authenticated and synchronized on production. ADB disconnected it normally. Automatic reconnect was disabled in revision 19. Preserved this user setting.
+- Built a temporary application under .tooling/p1_owner_probe with one serial-triggered, non-enrollment advertising window for an existing owner. Its diagnostic command reported owner present, automatic reconnect off, revision 19 and invalid cold clock. No bond removal, new enrollment or config mutation. The phone's existing OS bond allowed the isolated 2.0 package to connect without copying protected app data. Active telemetry sometimes prevented UI Automator from reaching idle. Used ADB foreground app captures for the live checks.
+- Android 2.0 discovered PinLink-ac83 as Supported at -54 dBm. COM3 READY and app authenticated and synchronized. Clock changed from invalid to valid with phone source. Settings displayed internal HOLDOVER 103 seconds after sync with no RTC, then SYNCHRONIZED / BLE after Sync from phone. Connected measurements in bytes: heap 97020, largest 94208, minimum free main stack 4328, sensor stack 3436. These readings are not full sensor load measurements.
+- Connected Controls, Pins (4 configured), Automation (one enabled rule) and Settings inspected over ADB. Dry run of Button controls LED with simulated GPIO19 HIGH reported WHEN matched without an actuation command. Returned without saving. After normal disconnect COM3 showed revision 19, clock valid and owner present at uptime 246033 and again at 357532 ms. This verifies at least 111 seconds of holdover across those disconnected observations. No long-term drift claim.
+- b39febd added firmware/test/target_timing.c, scripts/build-target-timing.py, docs and CI compile step. python scripts/build-target-timing.py succeeded. ESP32 serial fixture with actual esp_timer and simulated GPIO, no BLE or NVS, measured 130 ms debounce plus delay, 1000 ms maximum ON cutoff, pulses at 2000 and 4000 ms lasting 250 ms each. TIMING PASS. No external voltages measured.
+- Restored artifacts/phase1-2.0.0-touch/firmware.bin using esptool.py --chip esp32 --port COM3 --baud 115200 write_flash --flash_size keep 0x20000. Hash verified for the 679584-byte production image. All writes were application-only. STATUS returned PinLink-ac83 IDLE. HEALTH returned GPIO27 calibrated=1 touchOK=1, heap 98304 largest 94208 mainMin 4520 sensorMin 3436. Diagnostic PROBE produced no response. Neither temporary image is installed. ADB confirmed PinLink Test remembers the board. Both Android packages remain installed separately. A new cold boot with touch-only policy needs a physical pairing window for reconnection and time sync. Automatic reconnect was not enabled.
+- Zig C11 host suite passed with warnings as errors. python scripts/check-phase1.py passed. Static DRAM margin 1024 bytes. dart format checked 19 files unchanged, flutter analyze --no-pub clean, flutter test --no-pub passed 33. Verified all six artifact hashes. Earlier three physical Android integration tests used the same app source. Hosted CI not observed.
+- Stop at the offline checkpoint. Physical press/release, external sensor circuits, RTC, connected loads, destructive reset and power-interruption checks remain pending. See docs/offline-v2.md. No Phase 2 work.
