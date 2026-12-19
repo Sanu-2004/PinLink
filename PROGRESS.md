@@ -149,30 +149,30 @@ Read PINLINK_V2.md for master contract and Phase 1. Read PINLINK_V2_PHASE2.md fo
 ## Current checkpoint
 - Active phase: Phase 1 (unless user explicitly authorizes Phase 2)
 - Baseline commit / branch: 4713032 main
-- Phase 1 release commit/tag: TBD
-- Phase 1 automated gate: pending
+- Phase 1 release checkpoint: ed3100e on main (local automated gate)
+- Phase 1 automated gate: local checks passed, hosted CI unobserved
 - Phase 1 physical acceptance: pending (track separately)
 - Phase 2 authorization: not given in this template; record actual user instruction when received
 - Phase 2 automated gate / physical acceptance: pending
-- Next action: source audit and baseline tests
+- Next action: physical acceptance on an authorized ESP32 bench per docs/offline-v2.md
 
 ## Phase 1 — offline, modules, time and BLE
-- [ ] P1.0 Audit current repo, AGENTS/PROGRESS reconciliation, baseline builds/tests, budgets, migration plan.
-- [ ] P1.1 Driver registry/capabilities, stable IDs, resource allocator, transactional configuration.
-- [ ] Raw digital/analog/PWM/button/LED/buzzer/MOSFET drivers; relay with active-low and max-on.
-- [ ] HC-SR04, PIR, servo, DHT11/DHT22, DS18B20, BH1750, BME280 and analog light/soil drivers; safe wiring and fault handling.
-- [ ] P1.2 Relative timers, auto-off, maximum-on, interval and sequences, cancel/generation/ownership.
-- [ ] Calendar one-shot/daily/weekly/window, timezone, no catch-up or duplicates, pause/resume.
-- [ ] Module-property rules, typed comparisons/variables, bounded actions and loop prevention, history and dry-run.
-- [ ] P1.3 TimeManager monotonic/wall separation, authenticated automatic BLE sync, internal holdover/drift/validity, cold restart and stale clock.
-- [ ] Optional DS3231 / compatible DS1307 driver and app settings, no RTC requirement; future SNTP interface only.
-- [ ] P1.4 Flutter dynamic module/pin editors, dashboard real readings/history, controls, timers, visual rules and schedules, Date & Time.
-- [ ] BLE reset from connected owner app preserving configuration, physical recovery, separate local forget/factory reset, existing background reconnect.
-- [ ] Atomic config schema/migration, revision/epoch/hash, capabilities and shared C/Dart protocol fixtures; preserve old data.
-- [ ] P1.5 Firmware target build/host tests, Flutter format/analyze/test/integration, Android build, CI and regression.
-- [ ] Measured flash/static RAM; runtime heap/stack where board available, budget headroom and known limitations.
-- [ ] Docs, wiring, clock semantics, threat model, migration/recovery, build/install/flash instructions and artifacts.
-- [ ] Phase 1 implementation and available automated acceptance gate passed; record release checkpoint and stop.
+- [x] P1.0 Audit current repo, AGENTS/PROGRESS reconciliation, baseline builds/tests, budgets, migration plan.
+- [x] P1.1 Driver registry/capabilities, stable IDs, resource allocator, transactional configuration.
+- [x] Raw digital/analog/PWM/button/LED/buzzer/MOSFET drivers; relay with active-low and max-on.
+- [x] HC-SR04, PIR, servo, DHT11/DHT22, DS18B20, BH1750, BME280 and analog light/soil drivers; safe wiring and fault handling.
+- [x] P1.2 Relative timers, auto-off, maximum-on, interval and sequences, cancel/generation/ownership.
+- [x] Calendar one-shot/daily/weekly/window, timezone, no catch-up or duplicates, pause/resume.
+- [x] Module-property rules, typed comparisons/variables, bounded actions and loop prevention, history and dry-run.
+- [x] P1.3 TimeManager monotonic/wall separation, authenticated automatic BLE sync, internal holdover/drift/validity, cold restart and stale clock.
+- [x] Optional DS3231 / compatible DS1307 driver and app settings, no RTC requirement; future SNTP interface only.
+- [x] P1.4 Flutter dynamic module/pin editors, dashboard real readings/history, controls, timers, visual rules and schedules, Date & Time.
+- [x] BLE reset from connected owner app preserving configuration, physical recovery, separate local forget/factory reset, existing background reconnect.
+- [x] Atomic config schema/migration, revision/epoch/hash, capabilities and shared C/Dart protocol fixtures; preserve old data.
+- [x] P1.5 Firmware target build/host tests, Flutter format/analyze/test/integration, Android build, CI and regression.
+- [x] Measured flash/static RAM; runtime heap/stack where board available, budget headroom and known limitations.
+- [x] Docs, wiring, clock semantics, threat model, migration/recovery, build/install/flash instructions and artifacts.
+- [x] Phase 1 implementation and available automated acceptance gate passed; record release checkpoint and stop.
 - [ ] Physical Phase 1 acceptance: relay/LED, ultrasonic, PIR, servo, temp/humidity/analog/I2C, timers without phone/network, BLE sync/holdover, cold boot paused then resumed, pairing reset; RTC-specific tests only if available. Keep individual evidence/pending list.
 
 ## Phase 2 — Wi-Fi and Telegram (requires explicit user authorization)
@@ -212,3 +212,49 @@ Never treat simulated/host tests as physical hardware tests; no fabricated evide
 - Partial P1.2 in firmware/main/core.[ch], config.c, device.c, firmware/test/host.c, app/lib/model.dart, pins_page.dart, app/test/codec_test.dart and protocol README/schema. Optional maxOnSeconds shares the existing transaction, canonical omission at zero and dispatcher. No partition change. Existing bounds 14000 config bytes, 32 timers and 32 history records. First link exceeded DRAM by 312 bytes. Packing output state with signed 16-bit values (-1 through 1000) restored baseline static usage. Avoid new static buffers.
 - Repeated native tests passed, production build passed 618885 flash, 124568 static RAM. firmware/.pio/build/esp32/firmware.bin SHA256 2D818F638FA7E14CE15FEF9CA878E2450F46C5845F8334FE2A3C1D9B3AE952CD. Formatted changed Dart files, analyzer clean, 22 Flutter tests passed. No serial ports reported. Runtime memory, hardware, Android integration/APK and release gates pending.
 - Next finish source audit and budget, compact static staging before adding module descriptors and transactional reservations. Check older client replacement of new fields before release. Other Phase 1 checklist items remain open.
+
+### P1.4 owner transfer and memory
+- device.c, core.h, host.c, Flutter controller/settings, simulated BLE tests, protocol schema. Owner reset_bluetooth arms a fresh 1 s touch within 30 s of acceptance, session bound. Lost ACK does not itself transfer ownership. Existing six-second physical recovery remains independent. Simulation scratch is allocated only on request and fails closed on allocation failure.
+- Zig native suite, pio run -d firmware (119984 static RAM, 619289 program) and flutter test --no-pub (23) passed. Two analyzer brace infos corrected, recheck with clock changes. Physical pairing and Android service shutdown unverified. Next authenticated time.
+
+### P1.3 internal clock
+- clock_state.h, core.h, device/config, host.c, protocol schema, Flutter settings/model/controller and simulated connection tests. BLE probe bounded to 5 s, large corrections require confirmation. Holdover default 24 h. UTC default with four additional POSIX zones. Runtime estimate assumes 200 ppm, not measured. RTC and calendar work pending.
+- Host suite passed and production target passed 120184 static RAM, 646933 program. Dart parser ambiguity in new settings corrected after first analysis, rerunning. Next scheduling via shared rule queue.
+
+### P1.2 schedule triggers
+- Extended automation/config/core, device and Flutter rule editor/model. Single schedule root, existing guard and action queue. One retained occurrence checkpoint per due local minute. Host suite passed including midnight window, one-cycle dispatch and invalid leap day. Target 120224 static RAM, 649197 program. 25 Flutter tests passed. Analyzer style fixes underway. Cold restart, DST and NVS failure need additional integration evidence. Next single-pin modules.
+
+### P1.1 single-pin profiles
+- core/config/device and Flutter pins/model/controls extend GPIO instances in place. Stable ID is the GPIO number. Ten versioned profiles include relay and analog endpoint calibration. Shared dispatcher enforces relay restrictions. Zig host passed, pio run -d firmware 121240 static RAM, 650757 flash. Flutter 26 passed, two style hints. APK build in progress. Next countdown controls. Multi-pin drivers and external circuits outstanding.
+
+### P1.2 manual countdown
+- core, device, controls and schema. Safe-zero outputs use bounded restart/extend/ignore, pause HIGH by driving LOW, resume, cancel, timed LOW and generation-safe expiry. Preserve eligible delayed offline sequences on disconnect. Host passed and production built 121560 static RAM and 652333 flash. Dart parse error during overlapping APK build fixed. 26 Flutter tests passed. Retesting Android. Next optional RTC.
+
+### P1.3 optional RTC
+- rtc_codec.h, core/config/device, Flutter model/settings, schema and host/codec tests. DS3231 and DS1307 UTC conversion with validated pins and speed, 0x68, oscillator and date checks. I2C calls bounded to five ticks per transaction. Zig host passed, production 121664 static RAM and 666405 flash. Flutter analysis clean and 27 tests passed. Pre-RTC debug APK built successfully. RTC circuit and bus timeout behavior unverified. Next servo and compatibility protection.
+
+### Servo and compatibility
+- LEDC 50 Hz / 14-bit servo calibration and release timeout in core/config/device, Flutter Pins/Controls/Automation, action format and tests. Raw duty rejected on servo bindings. Config version 2 required to replace extended snapshots. Interlock failures now drop the pending sequence. Native host and ESP32 builds passed (121664 static RAM, 667525 flash). Analyzer clean, 27 tests passed. No servo hardware test. Next separate bounded sensor worker.
+
+### P1.1 sensor worker
+- Added sensor_io.h, sensor_codec.h, sensors.dart and integrated six slots into atomic config, GPIO leases, rule evaluation, Controls and Pins. HC-SR04, DHT11/DHT22, DS18B20, BH1750 and BME280 compiled. Native suite passed including simulated stale sensor, I2C and checksum tests. Target 122624 static RAM, 676045 flash. Analyzer clean and 28 Flutter tests passed. No external readings measured. Next output dependencies, arithmetic, dry run and release checks.
+
+### P1.2 typed arithmetic and output transitions
+- core, device, rules, Flutter builder and model. Leaf-local X is the measured value plus, minus, multiplied or divided by a bounded constant. Commanded output predicates use the preceding dispatch value, and cyclic dependencies are rejected. Added simulated property inputs and UTC history when valid. Host checks and production build passed (122880 static RAM, 677301 flash), analyzer clean and 28 tests passed. Read-only API 36 emulator started for Android integration. Next shared fixtures and UI checks.
+
+### P1.5 local release checkpoint, 2026-12-19
+
+- Source commits c6116bf (continuous ON), da52b33 (firmware/main, host tests and protocol), 854f98f (Flutter and Android runtime, tests and version), ed3100e (CI, budget script and docs). Checklist marks local implementation and available automated checks only. Physical verification remains open. No Phase 2 implementation.
+- Zig C11 host regression with warnings as errors passed after correcting maximum-on arbitration. PlatformIO pio run -d firmware passed for ESP32, including the existing legacy touch warning. python scripts/check-phase1.py passed for operation names, fixture size, image allocations and linker map. JSON parsed, CI YAML parsed locally. Hosted CI and iOS builds unobserved.
+- ESP-IDF 5.5.3 reports 678457 / 2097152 program bytes and 123536 static RAM bytes. The 1040-byte static DRAM linker margin is tight. It does not measure runtime heap. Record authenticated free heap, largest allocation, task stack watermarks and scheduling latency under sensor and BLE load before deployment.
+- dart format --output=none --set-exit-if-changed lib test integration_test passed on 18 files. flutter analyze --no-pub clean. Flutter unit/widget suite passed 31 tests. flutter test integration_test -d emulator-5572 --no-pub passed 2 on API 36, covering simulated MTU 23 BLE recovery and local SQLite/protected-key persistence. No physical phone or ESP32 used.
+- flutter build apk --debug and --release passed. aapt confirmed 2.0.0+2 on both, apksigner verified debug v2. Release requires production signing. Artifacts and verified SHA256SUMS.txt in artifacts/phase1-2.0.0/ (local only).
+- Limits include six sensor slots, bounded arithmetic on the current property, five built-in timezone profiles, Android phone-zone adoption and schedules within Automation. Missing sensors require runtime fault handling even after a valid configuration commits. Bench checks must include sensor timing, relay cutoff, holdover and cold restart, RTC failures and reset preserving ownership-independent data. No flashing or reset performed.
+
+~~~text
+b9abe354a630e5e861897d0c9b38629b632a99fd30fa3da3b13686753897e4cc  bootloader.bin
+99375fff782ea461edca624c82590f0519c7e3ceb29629eba99b86d58961a1b7  firmware.bin
+512b9a10124c112dc54e07770352181f97fd940a810535e8e6ea82d3c74b9ae1  partitions.bin
+c955f89b83ac3ac50f78fcee9fe3a80ca2c646bf089a6dd00893ff192ddb5821  pinlink-2.0.0-debug.apk
+72c855bd1ba92bfe40d3a67ac12b9e4b3a72d8d138368c3fe92e987593db0710  pinlink-2.0.0-release-unsigned.apk
+~~~
