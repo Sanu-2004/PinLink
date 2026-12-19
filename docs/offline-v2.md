@@ -182,6 +182,39 @@ signing key requires a separate application ID for testing. Separate installs
 do not share SQLite data, app settings or the owner's protected credentials.
 Never uninstall the owner app to resolve a signature mismatch.
 
+## Moving an older Android installation to PinLink 2
+
+For an in-place update use the same application ID and signing certificate
+as the installed app. If the old certificate is unavailable, keep the
+original installation. The local secondary build uses the existing
+`dev.pinlink.phaseonecheck` ID so it can update PinLink Test in place.
+Its launcher name is **PinLink 2**. It cannot read the original app's
+private database or secure storage.
+
+1. On the same bonded phone, authenticate PinLink 2 with the controller.
+   Check the revision and retain the latest controller snapshot. Never
+   restore a stale snapshot to copy a dashboard.
+2. Use Settings → Copy layout backup in each app. Keep both originals.
+   Merge the schema-1 layout arrays, checking for duplicate widgets and
+   incompatible pin bindings. Import the result in PinLink 2 using
+   Settings → Import layout JSON. Import replaces the destination layout.
+3. Turn off Background reconnect in the older app and enable it in
+   PinLink 2. Keep Nearby Devices access and allow its foreground service
+   notification. Use only one active controller app.
+4. The phone's background service and the ESP32's reconnect advertising
+   are separate settings. With touch-only advertising, hold GPIO27 for
+   about one second and release to make the board visible. The phone
+   can then reconnect automatically. After a cold boot without an RTC,
+   calendar rules wait for a valid clock. Relative timers use uptime.
+
+With Flutter dependencies cached, `python scripts/build-android-companion.py`
+creates `artifacts/android-companion/pinlink-2-unsigned.apk`. Align it
+and sign with the certificate corresponding to the secondary app before
+installing with `adb install -r`. Increase the build number for subsequent
+releases. The local release uses the existing development certificate for
+upgrade compatibility. Use a separately managed distribution key for
+public distribution.
+
 ## ESP32 timing test with simulated GPIO
 
 Run `python scripts/build-target-timing.py` from the repository root with
