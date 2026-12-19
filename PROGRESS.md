@@ -149,7 +149,7 @@ Read PINLINK_V2.md for master contract and Phase 1. Read PINLINK_V2_PHASE2.md fo
 ## Current checkpoint
 - Active phase: Phase 1 (unless user explicitly authorizes Phase 2)
 - Baseline commit / branch: 4713032 main
-- Phase 1 release checkpoint: ed3100e plus the window fix recorded below (local automated gate)
+- Phase 1 release checkpoint: fb64951 (firmware 87ec67e, interval fix 24ac2ba)
 - Phase 1 automated gate: local checks passed, hosted CI unobserved
 - Phase 1 physical acceptance: pending (track separately)
 - Phase 2 authorization: not given in this template; record actual user instruction when received
@@ -266,3 +266,23 @@ c955f89b83ac3ac50f78fcee9fe3a80ca2c646bf089a6dd00893ff192ddb5821  pinlink-2.0.0-
 - app/test/support/simulated.dart and simulated_integration_test.dart cover a dropped reset acknowledgement with disconnect, preserved device record, reauthentication and no automatic replay. dart format checked 18 files unchanged, flutter analyze --no-pub clean, flutter test --no-pub passed all 32. App production code unchanged. The earlier Android integration results and APKs still apply.
 - Verified five SHA-256 entries in artifacts/phase1-2.0.0-window-fix/SHA256SUMS.txt. Updated firmware.bin is 679024 bytes, SHA-256 f8bfb4cdf64d82ca7d954d439432e076ad1e71db307de476e7941d948925975d. Other hashes unchanged.
 - ADB detected an API 36 phone with PinLink installed. No serial port was present. No install, flash, pairing change or reset performed. Next step is the pending low-voltage bench checklist in docs/offline-v2.md with an authorized board. Phase 2 remains out of scope.
+
+### Phase 1 COM3 and Android verification, 2026-12-19
+
+- Installed Microsoft-signed Silicon Labs CP210x driver 11.2.0.167 from Microsoft Update Catalog after Windows Update failed. Elevated pnputil /add-driver silabser.inf /install exited 0. COM3 reported PinLink-ac83 before and after update.
+- User authorized application-only upgrade. Installed partition table matched the build. Initial reads stalled or lost packets. Verified 16 KiB reads at 115200 baud with larger buffer saved the existing 2 MiB application to .tooling/backup-ac83-phase1/application.bin. SHA-256 61dcc1866b07bc3e974893e178addfe213e8e3ea9c9e6c722c0d80ec1e7443ef. esptool image_info checksum and validation hash valid.
+- 87ec67e device.c, touch_state.h, host.c and docs/offline-v2.md. Zig cc host suite passed including simulated touch duration, hysteresis and interrupted gestures. pio run -d firmware and python scripts/check-phase1.py passed. 679181 program bytes, 123552 static RAM bytes, 1024 bytes static DRAM linker margin. esptool.py --chip esp32 --port COM3 --baud 115200 write_flash --flash_size keep 0x20000 firmware.bin verified. Erased only 0x20000 to 0xc5fff, excluding NVS, bootloader and partitions.
+- STATUS and HEALTH reported IDLE, GPIO27 calibrated=1 and touchOK=1. Repeated idle readings in bytes showed 98304 free heap, largest block 94208, minimum free main stack 4520 and sensor stack 3436. No physical presses or external circuits tested. Loaded memory, latency, clock and autonomy checks remain pending.
+- fb64951 sensors.dart and widget and Android sensor editor tests. Use advertised drivers, existing shared bus and alternate I2C address. dart format verified 19 files, flutter analyze --no-pub clean, flutter test --no-pub passed 33. flutter build apk --debug and --release with --no-pub passed. Release unsigned.
+- Physical Android API 36 signing certificate mismatch prevented in-place upgrade. Preserved PinLink 1.0. Isolated Android copy .tooling/pinlink_adb_test used namespace and ID dev.pinlink.phaseonecheck and label PinLink Test. flutter test integration_test and subsequent sensor_editor_test.dart on phone passed 3 cases total (simulated MTU 23 recovery, SQLite/Keystore, sensor draft). adb install -r installed standalone 2.0 under separate ID. Granted Nearby Devices permissions, launched and verified five tabs and disconnected control gating via UI Automator.
+- Real BLE scan did not find the board. COM3 stayed IDLE after OWNER RECONNECT attempts. Existing ownership and automatic reconnect are prerequisites. Specific cause unconfirmed. No reset or enrollment bypass. Next gate requires eligible owner reconnect or physical pairing. Verify config revision, BLE clock and external circuits then. Phase 2 untouched.
+- artifacts/phase1-2.0.0-touch contains the following images. Separate-test is installed alongside 1.0.
+
+~~~text
+41c59e64d28a363cb747837b411b8088670c9ca9f0bcb60bce51d7c57cba34e4  bootloader.bin
+ff21e30e0db8f30c9665db9a7e5b926837dbbe829b429a794e7df8f76866f3bb  firmware.bin
+512b9a10124c112dc54e07770352181f97fd940a810535e8e6ea82d3c74b9ae1  partitions.bin
+d2461ce8bc7e3670f5fcc474a79f5b126819da6422d0ff8fae3ebde04604677b  pinlink-2.0.0-debug.apk
+e13d95cbb3512eee5ac0910701bc1f619a0d9943e1d2a9afb6719017e8b916df  pinlink-2.0.0-release-unsigned.apk
+e73b65a979e6d012660fc1ebd9f14feaf7a94545126576cebda9f4fc9175b6c4  pinlink-2.0.0-separate-test.apk
+~~~
