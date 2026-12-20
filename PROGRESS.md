@@ -366,3 +366,5 @@ c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-
 ### Android emulator wait
 
 - Both hosted APK builds succeeded but the combined emulator step stayed in progress for several minutes without a visible milestone. Separated image installation and KVM checks from boot. scripts/android-ci.sh checks emulator liveness, reports ADB status every poll, bounds boot to four minutes and limits Flutter tests to eight minutes. app/integration_test/all.dart runs the three existing suites in one installation. Added Gradle dependency caching. Local shell syntax, workflow YAML parsing, Dart formatting and Flutter analysis passed. Hosted results are tracked under GitHub Actions for this commit.
+
+- [Run 50680820496](https://github.com/Sanu-2004/PinLink/actions/runs/50680820496) caught an immediate unknown AVD name error. KVM was usable, but the emulator could not find PinLinkCI.ini. Set ANDROID_AVD_HOME for creation and launch, specify the device path and require an exact match in the emulator's own inventory before compiling the APK.

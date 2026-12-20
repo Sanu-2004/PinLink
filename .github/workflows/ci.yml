@@ -51,22 +51,28 @@ jobs:
       - run: dart format --output=none --set-exit-if-changed lib test integration_test
       - run: flutter analyze
       - run: flutter test
-      - run: flutter build apk --debug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pinlink-android
-          path: app/build/app/outputs/flutter-apk/app-debug.apk
-
       - name: Install API 36 emulator image
         timeout-minutes: 6
         run: |
           set -eu
           image="system-images;android-36;google_apis;x86_64"
           sdkmanager "emulator" "$image"
-          echo no | avdmanager create avd -n PinLinkCI -k "$image"
+          # The SDK manager and emulator can use different default AVD directories.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/pinlink-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | avdmanager create avd -n PinLinkCI -k "$image" -p "$ANDROID_AVD_HOME/PinLinkCI.avd"
+          avdmanager list avd
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx PinLinkCI
           df -h "$HOME"
           sudo chown "$(id -un)" /dev/kvm
           "$ANDROID_HOME/emulator/emulator" -accel-check
+
+      - run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinlink-android
+          path: app/build/app/outputs/flutter-apk/app-debug.apk
 
       - name: Boot API 36 and run Android integration tests
         timeout-minutes: 14
