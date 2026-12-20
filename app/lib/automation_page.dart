@@ -50,6 +50,15 @@ const templates = [
   'Two digital inputs AND control output',
 ];
 
+Json _newAction(String type, {int delay = 0}) => <String, dynamic>{
+  'type': type,
+  'delayMs': delay,
+  if (type == 'set' || type == 'pulse') 'value': 1,
+  if (type == 'pwm') 'value': 500,
+  if (type == 'pulse') 'widthMs': 200,
+  if (type == 'group') 'targets': <Json>[],
+};
+
 Json templateRule(int id, Json config, [String? template]) {
   final pins = objects(config['pins']);
   final digital = pins
@@ -60,7 +69,7 @@ Json templateRule(int id, Json config, [String? template]) {
   final output = pins.where((p) => p['mode'] == 'output').firstOrNull?['pin'];
   final first = digital.firstOrNull;
   final high = <String, dynamic>{'test': 'high', 'pin': first};
-  final on = <String, dynamic>{'type': 'set', 'pin': output, 'value': 1};
+  final on = _newAction('set')..['pin'] = output;
   final off = <String, dynamic>{'type': 'set', 'pin': output, 'value': 0};
   final rule = <String, dynamic>{
     'id': id,
@@ -636,7 +645,7 @@ class _RuleEditorState extends State<RuleEditor> {
                 value: guard != null,
                 onChanged: (value) => changed(() {
                   if (value) {
-                    rule['guard'] = {'test': 'high'};
+                    rule['guard'] = <String, dynamic>{'test': 'high'};
                   } else {
                     rule.remove('guard');
                   }
@@ -798,8 +807,8 @@ class _RuleEditorState extends State<RuleEditor> {
                   }
                   if (['and', 'or'].contains(value)) {
                     expr['children'] = [
-                      {'test': 'high'},
-                      {'test': 'high'},
+                      <String, dynamic>{'test': 'high'},
+                      <String, dynamic>{'test': 'high'},
                     ];
                   }
                 } else if (['and', 'or'].contains(value)) {
@@ -808,7 +817,7 @@ class _RuleEditorState extends State<RuleEditor> {
                     expr.clear();
                     expr['children'] = [
                       prior,
-                      {'test': 'high'},
+                      <String, dynamic>{'test': 'high'},
                     ];
                   }
                 } else if (test != value &&
@@ -907,7 +916,7 @@ class _RuleEditorState extends State<RuleEditor> {
                     : () => changed(() {
                         expr['children'] = [
                           ...children,
-                          {'test': 'high'},
+                          <String, dynamic>{'test': 'high'},
                         ];
                       }),
               ),
@@ -1074,7 +1083,10 @@ class _RuleEditorState extends State<RuleEditor> {
                   ),
                 ],
               ),
-              _action(list[index]),
+              KeyedSubtree(
+                key: ValueKey(list[index]['type']),
+                child: _action(list[index]),
+              ),
             ],
           ),
         ),
@@ -1086,10 +1098,7 @@ class _RuleEditorState extends State<RuleEditor> {
         onPressed: total >= maxActions
             ? null
             : () => changed(() {
-                rule[key] = [
-                  ...list,
-                  {'type': 'set', 'value': 1},
-                ];
+                rule[key] = [...list, _newAction('set')];
               }),
         label: const Text('Add action'),
       ),
@@ -1116,21 +1125,18 @@ class _RuleEditorState extends State<RuleEditor> {
                 entry.key: entry.value,
           },
           (value) => changed(() {
-            final delay = action['delayMs'];
-            action.clear();
-            action.addAll({
-              'type': value,
-              'delayMs': delay ?? 0,
-              if (!isPhoneAction(value)) 'value': value == 'pwm' ? 500 : 1,
-              if (value == 'pulse') 'widthMs': 200,
-            });
-            if (value == 'group') action['targets'] = <Json>[];
+            if (value == null || value == type) return;
+            final next = _newAction(value, delay: action['delayMs'] ?? 0);
+            action
+              ..clear()
+              ..addAll(next);
             if (value == 'bleReconnect') rule['offline'] = true;
           }),
         ),
         if (type == 'group') ...[
           for (final row in rows)
             Row(
+              key: ObjectKey(row),
               children: [
                 Expanded(
                   child: choice(
@@ -1166,7 +1172,7 @@ class _RuleEditorState extends State<RuleEditor> {
                 : () => changed(() {
                     action['targets'] = [
                       ...rows,
-                      {'value': 1},
+                      <String, dynamic>{'value': 1},
                     ];
                   }),
             child: const Text('Add output'),
@@ -1209,6 +1215,7 @@ class _RuleEditorState extends State<RuleEditor> {
                   ? (servo?['travel'] as int? ?? 180)
                   : 1000,
               (v) => changed(() => action['value'] = v),
+              key: ValueKey((action['pin'], action['angle'])),
             ),
           if (type == 'pulse')
             number(

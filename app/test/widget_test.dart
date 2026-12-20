@@ -11,6 +11,39 @@ import 'package:pinlink/sensors.dart';
 
 void main() {
   testWidgets(
+    'added THEN and ELSE actions rebuild operation-specific fields independently',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 5600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final board = SimulatedBoard();
+      final c = Controller(board, MemoryStore());
+      addTearDown(c.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RuleEditor(
+            c: c,
+            config: board.config,
+            manifest: Manifest(testManifest),
+            original: templateRule(1, board.config),
+          ),
+        ),
+      );
+      for (final add in [0, 1]) {
+        await tester.tap(find.text('Add action').at(add));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Set LOW or HIGH').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Set PWM duty').last);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.textContaining('Duty (0'), findsNWidgets(add + 1));
+        expect(find.text('Value'), findsOneWidget);
+      }
+    },
+  );
+  testWidgets(
     'new sensor uses advertised driver, existing RTC bus and free address',
     (tester) async {
       final manifest = Manifest({

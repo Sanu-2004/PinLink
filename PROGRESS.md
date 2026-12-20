@@ -314,3 +314,7 @@ ff21e30e0db8f30c9665db9a7e5b926837dbbe829b429a794e7df8f76866f3bb  firmware.bin
 512b9a10124c112dc54e07770352181f97fd940a810535e8e6ea82d3c74b9ae1  partitions.bin
 c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-local.apk
 ~~~
+
+### Phase 2 authorized by user, P2.0
+- Preserved 7642af6 on phase1-final-7642af6, work on phase2-offline-first. Zig C11 host passed, pio run -d firmware succeeded (679181 program, 123552 static RAM, 1024 static DRAM linker margin). python scripts/check-phase1.py matched production ff21e30e... . Prior idle heap 98240 bytes. Concurrent measurements pending. Reserve dispatcher headroom, limit TLS to a single worker and move scratch allocations out of static memory. No PSRAM.
+- First test pass included the newly added THEN/ELSE regression. Existing 33 passed, new one failed with Map<String,Object> addAll type error. Centralized action defaults and keyed editors in automation_page.dart. flutter analyze --no-pub clean, flutter test --no-pub passed all 34. Next network isolation and provisioning.
