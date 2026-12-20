@@ -1,3 +1,4 @@
+import 'duration_input.dart';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
@@ -51,6 +52,36 @@ Set<int> localOnly(Json config) => {
     if (rule['guard'] != null) ...inputPins(object(rule['guard'])),
   },
 };
+
+List<Json> triggerRules(Json config, int pin) => objects(config['rules'])
+    .where(
+      (rule) =>
+          rule['enabled'] == true &&
+          (inputPins(object(rule['when'])).contains(pin) ||
+              (rule['guard'] != null &&
+                  inputPins(object(rule['guard'])).contains(pin))),
+    )
+    .toList();
+
+bool canDelegate(Json config, int pin, List<Json> rules) {
+  if (rules.isEmpty || pinIn(config, pin)?['mode'] != 'output') return false;
+  for (final r in objects(config['rules'])) {
+    if (r['enabled'] == true && ruleTargets(r).contains(pin)) return false;
+  }
+  for (final r in rules) {
+    if (['interval', 'calendar'].contains(r['when']['test'])) return false;
+    if ([
+      ...objects(r['then']),
+      ...objects(r['else'] ?? []),
+    ].any((a) => isPhoneAction(a['type']))) {
+      return false;
+    }
+    for (final target in ruleTargets(r)) {
+      if (triggerRules(config, target).isNotEmpty) return false;
+    }
+  }
+  return true;
+}
 
 class RemotePage extends StatefulWidget {
   const RemotePage(this.c, {super.key});
@@ -218,6 +249,15 @@ class _RemotePageState extends State<RemotePage> {
     min,
     max,
     (v) => j[k] = v,
+    unit: switch (k) {
+      'quietFrom' || 'quietTo' => TimeUnit.min,
+      'seconds' ||
+      'interval' ||
+      'maxOn' ||
+      'minimum' ||
+      'cooldown' => TimeUnit.s,
+      _ => null,
+    },
     key: ValueKey('${identityHashCode(j)}$k'),
   );
   Map<int, String> props(int id) {
@@ -229,7 +269,8 @@ class _RemotePageState extends State<RemotePage> {
 
   Map<int, String> get names => {
     for (final p in objects(config['pins']))
-      p['pin']: 'GPIO ${p["pin"]} · ${p["label"]}',
+      p['pin']:
+          'GPIO ${p["pin"]} · ${p["label"] ?? p["driver"] ?? modeLabel(p["mode"])}',
     for (final s in sensorsOf(config))
       39 + s['id'] as int:
           '${s["name"]} · ${s["driver"]} · GPIO ${s["a"]}${s["b"] == 0 ? "" : " / ${s['b']}"}',
@@ -237,9 +278,12 @@ class _RemotePageState extends State<RemotePage> {
   Widget endpoint(int id, String name) {
     final p = pinIn(config, id);
     final pwm = p?['mode'] == 'pwm';
+    final affected = triggerRules(config, id);
+    final delegate =
+        d?['triggerGrants'] == true && canDelegate(config, id, affected);
     final canWrite =
         p != null &&
-        !localOnly(config).contains(id) &&
+        (delegate || !localOnly(config).contains(id)) &&
         (pwm || p['mode'] == 'output' && (p['safeState'] ?? 0) == 0);
     final int max = pwm ? p!['travel'] ?? 1000 : 1;
     final int seconds = (p?['maxOnSeconds'] ?? 0) > 0
@@ -260,7 +304,7 @@ class _RemotePageState extends State<RemotePage> {
     final int mask = g['mask'];
     Widget flag(int bit, String title) => CheckboxListTile(
       title: Text(title),
-      value: mask & bit != 0,
+      value: mask & bit == bit,
       onChanged: (v) => setState(() {
         g['mask'] = v == true ? mask | bit : mask & ~bit;
       }),
@@ -275,7 +319,7 @@ class _RemotePageState extends State<RemotePage> {
             ? 'Shared readings'
             : [
                 if (mask & 1 != 0) 'Read',
-                if (mask & 2 != 0) 'Set',
+                if (mask & 2 != 0) delegate ? 'Trigger' : 'Set',
                 if (mask & 4 != 0) 'Timed',
                 if (mask & 8 != 0) 'Cancel',
               ].join(' · '),
@@ -286,8 +330,30 @@ class _RemotePageState extends State<RemotePage> {
         else ...[
           flag(1, 'Read state'),
           if (canWrite) ...[
-            flag(2, pwm ? 'Set value' : 'Set ON / OFF'),
-            if (!pwm) ...[flag(4, 'Timed ON'), flag(8, 'Cancel remote timer')],
+            if (delegate) ...[
+              const Text(
+                'Telegram ON and OFF can run these rules even without Bluetooth. This does not give direct control of their outputs.',
+              ),
+              for (final rule in affected)
+                ListTile(
+                  title: Text(rule['name']),
+                  subtitle: Text(
+                    [
+                      for (final action in [
+                        ...objects(rule['then']),
+                        ...objects(rule['else'] ?? []),
+                      ])
+                        actionText(action),
+                    ].join(' · '),
+                  ),
+                ),
+              flag(18, 'Allow remote automation trigger (ON / OFF)'),
+            ] else
+              flag(2, pwm ? 'Set value' : 'Set ON / OFF'),
+            if (!pwm && !delegate) ...[
+              flag(4, 'Timed ON'),
+              flag(8, 'Cancel remote timer'),
+            ],
             if (mask & 2 != 0 && pwm) ...[
               field(g, 'min', 'Minimum', 0, max),
               field(g, 'max', 'Maximum', 0, max),
@@ -305,7 +371,11 @@ class _RemotePageState extends State<RemotePage> {
             if (mask & 14 != 0)
               field(g, 'interval', 'Minimum seconds between commands', 1, 3600),
           ] else
-            const Text('Input, local automation or safe-state restriction.'),
+            Text(
+              affected.isNotEmpty && d?['triggerGrants'] != true
+                  ? 'Update the controller to support remote automation triggers.'
+                  : 'Input, automation ownership, chained rule or safe-state restriction.',
+            ),
         ],
       ],
     );
@@ -322,7 +392,10 @@ class _RemotePageState extends State<RemotePage> {
     }
     return [
       if (mask & 1 != 0) 'State' else 'State hidden',
-      if (mask & 2 != 0) 'Set ${g["min"]}–${g["max"]}',
+      if (mask & 16 != 0)
+        'ON / OFF runs automation'
+      else if (mask & 2 != 0)
+        'Set ${g["min"]}–${g["max"]}',
       if (mask & 4 != 0) 'Timed ON ≤ ${g["seconds"]} s',
       if (mask & 8 != 0) 'Cancel',
     ].join(' · ');

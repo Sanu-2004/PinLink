@@ -1,3 +1,4 @@
+import 'duration_input.dart';
 import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'sensors.dart';
@@ -359,7 +360,8 @@ class _PinEditorState extends State<PinEditor> {
                 const Notice(
                   'Use a 3.3 V compatible driver and external supply. No mains. Invert for active-low. The displayed state is a command, not contact feedback.',
                 ),
-                number(
+                timeNumber(
+                  TimeUnit.ms,
                   'Minimum switching interval (ms)',
                   pin['minSwitchMs'],
                   100,
@@ -394,14 +396,16 @@ class _PinEditorState extends State<PinEditor> {
                 const Notice(
                   'Use separate regulated power and common ground. Verify safe pulse endpoints and travel unloaded. The target is commanded, not measured. Timeout releases the signal.',
                 ),
-                number(
+                timeNumber(
+                  TimeUnit.us,
                   'Minimum pulse (us)',
                   pin['minUs'],
                   500,
                   2499,
                   (v) => pin['minUs'] = v,
                 ),
-                number(
+                timeNumber(
+                  TimeUnit.us,
                   'Maximum pulse (us)',
                   pin['maxUs'],
                   501,
@@ -434,7 +438,8 @@ class _PinEditorState extends State<PinEditor> {
                   const Notice(
                     'This input requires an external pull resistor when the signal can float.',
                   ),
-                number(
+                timeNumber(
+                  TimeUnit.ms,
                   'Debounce (ms)',
                   pin['debounceMs'] as int? ?? 30,
                   0,
@@ -448,7 +453,8 @@ class _PinEditorState extends State<PinEditor> {
                       ? 'Raw ADC and eFuse-calibrated millivolts are available.'
                       : 'This board reports raw ADC counts.',
                 ),
-                number(
+                timeNumber(
+                  TimeUnit.ms,
                   'Sample interval (ms)',
                   pin['sampleIntervalMs'] as int? ?? 100,
                   10,
@@ -495,7 +501,8 @@ class _PinEditorState extends State<PinEditor> {
                     (value) => pin['safeState'] = value,
                   ),
                 if (widget.maxSeconds > 0) ...[
-                  number(
+                  timeNumber(
+                    TimeUnit.s,
                     'Maximum ON seconds (0 disables)',
                     pin['maxOnSeconds'] as int? ?? 0,
                     0,

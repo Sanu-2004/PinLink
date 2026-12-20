@@ -350,7 +350,7 @@ class SettingsPage extends StatelessWidget {
       children: [
         const ListTile(
           title: Text('PinLink'),
-          subtitle: Text('App version 2.0.1 (4)'),
+          subtitle: Text('App version 2.0.2 (5)'),
         ),
         const Section('Appearance'),
         Card(

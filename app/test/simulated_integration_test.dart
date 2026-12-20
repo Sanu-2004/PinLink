@@ -53,6 +53,24 @@ Json configWithRule(SimulatedBoard board) => {
 
 void main() {
   test(
+    'Telegram changes update live controls and reconnect never replays a write',
+    () async {
+      final board = SimulatedBoard(), c = Controller(board, MemoryStore());
+      addTearDown(c.dispose);
+      await c.connect('sim');
+      expect(c.ready, isTrue);
+      board.remoteOutput(1, 1);
+      await _waitFor(() => c.livePin(23)?['value'] == 1);
+      board.remoteOutput(0, 2);
+      await _waitFor(() => c.livePin(23)?['value'] == 0);
+      await c.disconnect();
+      board.output = 1;
+      await c.connect('sim', expectedId: testId);
+      expect(c.livePin(23)?['value'], 1);
+      expect(board.ops, isNot(contains('set_output')));
+    },
+  );
+  test(
     'phone clock follows owner authentication and respects opt out',
     () async {
       final board = SimulatedBoard(), store = MemoryStore();

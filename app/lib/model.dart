@@ -1,3 +1,4 @@
+import 'duration_input.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'wire.dart';
@@ -303,7 +304,7 @@ String actionText(Json action) {
   final description = switch (action['type']) {
     'set' => 'set $pin $value',
     'toggle' => 'toggle $pin once',
-    'pulse' => 'pulse $pin $value for ${action['widthMs']} ms',
+    'pulse' => 'pulse $pin $value for ${durationLabel(action['widthMs'] ?? 0)}',
     'pwm' =>
       action['angle'] == true
           ? 'move $pin to ${action["value"]} degrees'
@@ -316,7 +317,9 @@ String actionText(Json action) {
     'bleDisconnect' => 'disconnect the phone and stop advertising',
     _ => 'choose an action',
   };
-  return delay == 0 ? description : 'wait $delay ms, then $description';
+  return delay == 0
+      ? description
+      : 'wait ${durationLabel(delay)}, then $description';
 }
 
 List<String> validateConfig(Json config, Manifest manifest) {

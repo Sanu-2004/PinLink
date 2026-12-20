@@ -1,3 +1,4 @@
+import 'duration_input.dart';
 import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'model.dart';
@@ -302,7 +303,8 @@ class _SensorEditorState extends State<SensorEditor> {
                   }
                 },
               ),
-            number(
+            timeNumber(
+              TimeUnit.ms,
               'Sample interval (ms)',
               item['intervalMs'],
               range

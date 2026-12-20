@@ -1,3 +1,4 @@
+import 'duration_input.dart';
 import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'model.dart';
@@ -589,7 +590,7 @@ class _RuleEditorState extends State<RuleEditor> {
     final then = objects(rule['then']), otherwise = objects(rule['else'] ?? []);
     final setups = _pinSetups();
     final preview =
-        'IF ${conditionText(when)}${(rule['durationMs'] ?? 0) == 0 ? '' : ' for ${rule['durationMs']} ms'}'
+        'IF ${conditionText(when)}${(rule['durationMs'] ?? 0) == 0 ? '' : ' for ${durationLabel(rule['durationMs'])}'}'
         '\nTHEN ${then.map(actionText).join('; ')}'
         '${otherwise.isEmpty ? '' : '\nELSE ${otherwise.map(actionText).join('; ')}'}';
     return Scaffold(
@@ -619,21 +620,24 @@ class _RuleEditorState extends State<RuleEditor> {
               ),
               const Section('WHEN'),
               _expression(when, 1, false),
-              number(
+              timeNumber(
+                TimeUnit.ms,
                 'Condition duration (ms)',
                 rule['durationMs'] as int? ?? 0,
                 0,
                 3600000,
                 (v) => changed(() => rule['durationMs'] = v),
               ),
-              number(
+              timeNumber(
+                TimeUnit.ms,
                 'Execution delay (ms)',
                 rule['delayMs'] as int? ?? 0,
                 0,
                 3600000,
                 (v) => rule['delayMs'] = v,
               ),
-              number(
+              timeNumber(
+                TimeUnit.ms,
                 'Cooldown (ms)',
                 rule['cooldownMs'] as int? ?? 0,
                 0,
@@ -844,7 +848,8 @@ class _RuleEditorState extends State<RuleEditor> {
                 'Uses THEN actions. Set duration to zero and remove ELSE. Enable disconnected operation for autonomous use.',
               ),
               if (test == 'interval') ...[
-                number(
+                timeNumber(
+                  TimeUnit.s,
                   'Repeat every (seconds)',
                   expr['seconds'],
                   1,
@@ -1232,7 +1237,8 @@ class _RuleEditorState extends State<RuleEditor> {
               key: ValueKey((action['pin'], action['angle'])),
             ),
           if (type == 'pulse')
-            number(
+            timeNumber(
+              TimeUnit.ms,
               'Pulse duration (ms)',
               action['widthMs'] as int? ?? 200,
               1,
@@ -1240,7 +1246,8 @@ class _RuleEditorState extends State<RuleEditor> {
               (v) => changed(() => action['widthMs'] = v),
             ),
         ],
-        number(
+        timeNumber(
+          TimeUnit.ms,
           'Delay before this action (ms)',
           action['delayMs'] as int? ?? 0,
           0,

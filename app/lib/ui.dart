@@ -1,3 +1,4 @@
+import 'duration_input.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'controller.dart';
@@ -217,6 +218,16 @@ Widget choice<T>(
   ),
 );
 
+Widget timeNumber(
+  TimeUnit unit,
+  String label,
+  int value,
+  int min,
+  int max,
+  ValueChanged<int> change, {
+  Key? key,
+}) => number(label, value, min, max, change, key: key, unit: unit);
+
 Widget number(
   String label,
   int value,
@@ -224,24 +235,44 @@ Widget number(
   int max,
   ValueChanged<int> change, {
   Key? key,
-}) => Padding(
-  padding: const EdgeInsets.symmetric(vertical: 5),
-  child: TextFormField(
-    key: key,
-    initialValue: value.toString(),
-    keyboardType: TextInputType.numberWithOptions(signed: min < 0),
-    decoration: InputDecoration(labelText: label),
-    autovalidateMode: AutovalidateMode.onUserInteraction,
-    validator: (text) {
-      final n = int.tryParse(text ?? '');
-      return n == null || n < min || n > max ? 'Enter $min–$max' : null;
-    },
-    onChanged: (text) {
-      final n = int.tryParse(text);
-      if (n != null && n >= min && n <= max) change(n);
-    },
-  ),
-);
+  TimeUnit? unit,
+}) {
+  int? parse(String text) =>
+      unit == null ? int.tryParse(text) : parseDurationInput(text, unit);
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: TextFormField(
+      key: key,
+      initialValue: unit == null
+          ? value.toString()
+          : durationLabel(value, unit),
+      keyboardType: unit == null
+          ? TextInputType.numberWithOptions(signed: min < 0)
+          : TextInputType.text,
+      autocorrect: false,
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: unit == null
+            ? null
+            : '12min 3s · 2*60 · default unit ${unit.name}',
+      ),
+      autovalidateMode: AutovalidateMode.onUserInteraction,
+      validator: (text) {
+        final n = parse(text ?? '');
+        if (n == null && unit != null) {
+          return 'Use a whole number of ${unit.name}, e.g. 10min';
+        }
+        return n == null || n < min || n > max
+            ? 'Enter $min–$max ${unit?.name ?? ""}'.trim()
+            : null;
+      },
+      onChanged: (text) {
+        final n = parse(text);
+        if (n != null && n >= min && n <= max) change(n);
+      },
+    ),
+  );
+}
 
 String pinLabel(Json pin) =>
     'GPIO ${pin['pin']}${(pin['label'] ?? '') == '' ? '' : ' · ${pin['label']}'}';
@@ -399,11 +430,11 @@ class OverrideButton extends StatelessWidget {
                 final entered = await ask(
                   context,
                   'Timed manual override',
-                  'Seconds (1–3,600)',
+                  'Seconds (1–3,600) or 2min 30s',
                   initial: '30',
                 );
                 if (entered == null || !context.mounted) return;
-                final value = int.tryParse(entered);
+                final value = parseDurationInput(entered, TimeUnit.s);
                 if (value == null || value < 1 || value > 3600) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Enter 1–3,600 seconds.')),

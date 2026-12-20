@@ -163,6 +163,15 @@ class SimulatedBoard implements BleTransport {
     return _current = _SimulatedLink(this);
   }
 
+  void remoteOutput(int value, int seq) {
+    output = value;
+    _current.respond(0, {
+      'seq': seq,
+      'event': 'state',
+      'data': state,
+    }, _current._session);
+  }
+
   Future<void> lose() => _current.lose();
   void reset() {
     epoch = epoch2;
@@ -292,6 +301,7 @@ class _SimulatedLink implements WireLink {
           'enabled': true,
           'hasToken': true,
           'bot': 'fixture_bot',
+          'triggerGrants': true,
           'status': 'Polling',
           'user': 123,
           'alerts': false,

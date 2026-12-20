@@ -13,6 +13,62 @@ import 'package:pinlink/network_page.dart';
 import 'package:pinlink/remote_page.dart';
 
 void main() {
+  testWidgets(
+    'remote trigger explicitly previews downstream servo without granting it direct control',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(720, 4200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final board = SimulatedBoard();
+      final triggerConfig = normalizeConfig({
+        'pins': [
+          {'pin': 4, 'mode': 'output'},
+          {
+            'pin': 13,
+            'mode': 'pwm',
+            'driver': 'servo',
+            'travel': 180,
+            'minUs': 1000,
+            'maxUs': 2000,
+            'safeState': -1,
+            'maxOnSeconds': 5,
+          },
+        ],
+        'rules': [
+          {
+            'id': 1,
+            'enabled': true,
+            'name': 'Servo target',
+            'when': {'test': 'high', 'pin': 4, 'output': true},
+            'then': [
+              {'type': 'pwm', 'pin': 13, 'angle': true, 'value': 90},
+            ],
+          },
+        ],
+      });
+      final c = Controller(board, MemoryStore());
+      const channel = MethodChannel('dev.pinlink/background_connection');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async => true);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await c.connect('sim');
+      board.config = triggerConfig;
+      c.snapshot = Snapshot(board.snapshot);
+      await tester.pumpWidget(MaterialApp(home: RemotePage(c)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('GPIO 4').first);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('move GPIO 13 to 90 degrees'), findsOneWidget);
+      await tester.tap(find.textContaining('Allow remote automation trigger'));
+      await tester.pumpAndSettle();
+      expect(find.text('Trigger'), findsOneWidget);
+      await tester.tap(find.textContaining('GPIO 13 ·').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Set value'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      c.dispose();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
   testWidgets('authorized owner can configure Telegram grants and alerts', (
     tester,
   ) async {

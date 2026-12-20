@@ -1,3 +1,4 @@
+import 'duration_input.dart';
 import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'sensors.dart';
@@ -429,11 +430,11 @@ class _ControlTileState extends State<_ControlTile> {
                         policy == 'off'
                             ? 'Return to prior state after LOW'
                             : 'Timed HIGH then LOW',
-                        'Seconds (1 to 3600)',
+                        'Seconds (1 to 3600) or 2min 30s',
                         initial: '10',
                       );
                       if (text == null || !context.mounted) return;
-                      seconds = int.tryParse(text) ?? 0;
+                      seconds = parseDurationInput(text, TimeUnit.s) ?? 0;
                       if (seconds < 1 || seconds > 3600) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -509,7 +510,7 @@ class _ControlTileState extends State<_ControlTile> {
                   child: Text(
                     kind == 'momentary'
                         ? 'Press (150 ms)'
-                        : 'Pulse for ${item['widthMs'] ?? 1000} ms',
+                        : 'Pulse for ${durationLabel(item['widthMs'] ?? 1000)}',
                   ),
                 ),
               if (kind == 'group')
@@ -775,7 +776,8 @@ class _WidgetEditorState extends State<WidgetEditor> {
                   (value) => item['value'] = value,
                 ),
               if (kind == 'pulse')
-                number(
+                timeNumber(
+                  TimeUnit.ms,
                   'Pulse width (ms)',
                   item['widthMs'] as int? ?? 1000,
                   1,
