@@ -53,6 +53,15 @@ static void remote_checks(void) {
     r->policy.user=r->policy.chat=123;
     r->policy.grants[23]=(Grant){.mask=WRITE_STATE,.high=1,.interval=1};
     strcpy(c->config.pins[19].label,"Hidden");
+    r->policy.grants[23].mask=0;
+    strcpy(c->config.pins[23].label,"Desk fixture");
+    menu(0,"",NULL);assert(!strstr(r->pending,"Desk fixture") && r->nhandles==0);
+    r->policy.grants[23].mask=READ_STATE;
+    menu(0,"",NULL);assert(strstr(r->pending,"Value") && r->nhandles==2);
+    r->policy.grants[23].mask=READ_STATE|WRITE_STATE;
+    menu(0,"",NULL);assert(strstr(r->pending,"Value") && r->nhandles==4);
+    r->policy.grants[23].mask=WRITE_STATE;
+    assert(!pl_grant_valid(c,19,r->policy.grants[23]));
     menu(0,"Status",NULL);
     assert(r->pending && !strstr(r->pending,"Hidden") && !strstr(r->pending,"Value"));
     r->messageId=8;
@@ -89,6 +98,13 @@ static void remote_checks(void) {
         "\"chat\":{\"id\":123,\"type\":\"private\"},\"text\":\"/pair %s\"}}",pl_string(reply,"code"));
     cJSON_Delete(reply);
     cJSON *msg=pl_parse(raw,strlen(raw));
+    cJSON *chat=cJSON_GetObjectItem(cJSON_GetObjectItem(msg,"message"),"chat");
+    cJSON_ReplaceItemInObject(chat,"type",cJSON_CreateString("group"));
+    update(msg,10500);assert(!r->candidate);
+    cJSON_ReplaceItemInObject(chat,"type",cJSON_CreateString("private"));
+    cJSON_AddObjectToObject(cJSON_GetObjectItem(msg,"message"),"forward_origin");
+    update(msg,10700);assert(!r->candidate);
+    cJSON_DeleteItemFromObject(cJSON_GetObjectItem(msg,"message"),"forward_origin");
     update(msg,11000);cJSON_Delete(msg);
     assert(r->candidate==123 && !r->policy.user);
     cJSON_ReplaceItemInObject(req,"action",cJSON_CreateString("confirm"));
@@ -166,5 +182,18 @@ static void remote_checks(void) {
     r->policy.enabled=true;pl_version.revision++;
     remote_changed();
     assert(!remote_mask(23) && !r->policy.grants[40].mask);
+    r->policy.grants[23]=(Grant){.mask=WRITE_STATE,.interval=1,.high=1,.maxOn=2};
+    c->config.count=0;
+    h=(Handle){.endpoint=23,.op=WRITE_STATE,.value=1,.until=31000,.generation=generation_of(23)};
+    assert(!execute(h,31000));h.until=50000;
+    assert(execute(h,32000) && c->outputs[23].offAt==34000);
+    h.generation=generation_of(23);assert(execute(h,33000) && c->outputs[23].offAt==34000);
+    pl_tick(c,34000);assert(!levels[23]);
+    h.generation=generation_of(23);assert(execute(h,36000));
+    close_session();assert(!levels[23]);
+    h.generation=generation_of(23);assert(execute(h,38000));
+    PlAction local=set(23,1);assert(pl_execute(c,&local,39000,true)==PL_OK);
+    close_session();assert(levels[23]);
+    pl_tick(c,40000);assert(!levels[23]);
     free(r);r=NULL;
 }

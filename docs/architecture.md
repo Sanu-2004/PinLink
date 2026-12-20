@@ -1,5 +1,11 @@
 # Architecture
 
+## Optional networking and trust boundaries
+
+The authenticated BLE owner provisions the station, bot and policy. Network work runs outside the actuator task. Only the actuator task may interpret Telegram results, authorize a bound callback and submit hardware changes. Network and policy generations invalidate stale responses. Default-deny sharing, an explicit account handshake and output dependency restrictions prevent a chat from delegating access. NVS credentials remain vulnerable to physical flash extraction. Telegram, the owner account, SNTP time and the public CA system are separate trust dependencies. See [network setup and limitations](network-telegram.md).
+
+## Offline core
+
 The controller's actuator task owns the hardware, revision, GPIO debounce and
 automation state. The BLE host passes complete messages through bounded queues.
 It never runs a GPIO operation. The main task services GPIO on a monotonic clock,

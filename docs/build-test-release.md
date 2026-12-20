@@ -202,3 +202,43 @@ and integration-test builds. For Unix shells, use the same
 the Windows executable extensions. See the
 [Android command-line build and signing reference](https://developer.android.com/build/building-cmdline)
 and the [Flutter Android release guide](https://docs.flutter.dev/deployment/android).
+
+## Reproduce the network candidate on Windows
+
+Use firmware/sdkconfig.defaults for a clean build. If reusing a generated sdkconfig.esp32 from a prior build, reconcile it with the checked-in defaults first. CONFIG_MBEDTLS_HAVE_TIME_DATE and the CA bundle must be enabled, and CONFIG_ESP_TLS_INSECURE must remain disabled. The compiler checks these settings.
+
+From the repository root with the preceding SDK setup and a populated Flutter package cache, run the following. The staging script removes the debug instrumentation dependency in a temporary directory. The installed Android identity is dev.pinlink.phaseonecheck. Keep the installed signing key to update in place. Never uninstall the current controller app as a workaround for a signing mismatch.
+
+~~~powershell
+pio run -d firmware
+python scripts/check-phase1.py
+Push-Location app
+flutter pub get
+dart format --output=none --set-exit-if-changed lib test integration_test
+flutter analyze --no-pub
+flutter test --no-pub -r expanded
+Pop-Location
+python scripts/build-android-companion.py
+$bt = "$env:ANDROID_HOME\build-tools\36.0.0"
+$dir = "artifacts\android-companion"
+& "$bt\zipalign.exe" -P 16 -f 4 "$dir\pinlink-unsigned.apk" "$dir\aligned.apk"
+& "$bt\apksigner.bat" sign --ks $keyStore --out "$dir\pinlink-local.apk" "$dir\aligned.apk"
+& "$bt\apksigner.bat" verify --print-certs "$dir\pinlink-local.apk"
+adb -s YOUR_DEVICE_ID install -r "$dir\pinlink-local.apk"
+~~~
+
+The locally installed release-mode APK uses the existing development signing identity for compatibility. A store release requires controlled signing. Use scripts/firmware-host.sh on Linux with the PlatformIO SDK installed. On Windows the equivalent test uses Zig 0.15.2.
+
+~~~powershell
+$j = "$env:PLATFORMIO_CORE_DIR\packages\framework-espidf\components\json\cJSON"
+zig cc -std=c11 -Wall -Wextra -Werror -Ifirmware/main -Ifirmware/test/fakes "-I$j" firmware/main/core.c firmware/main/automation.c firmware/main/wire.c firmware/main/config.c firmware/test/host.c "$j\cJSON.c" -o "$env:TEMP\pinlink-host.exe"
+& "$env:TEMP\pinlink-host.exe"
+~~~
+
+Only on a matching PinLink board after backing up the running application, checking board identity and comparing the actual 0x8000 partition table with partitions.bin, use the existing esptool 4.11 installation for an application-only update. The 2 MiB factory slot starts at 0x20000. Preserve NVS and bootloader.
+
+~~~powershell
+python -m esptool --chip esp32 --port COM3 --baud 460800 write_flash --flash_size keep 0x20000 firmware/.pio/build/esp32/firmware.bin
+~~~
+
+If serial auto-reset is unreliable, verify boot mode first. Use --before no_reset only if already in DOWNLOAD_BOOT. GPIO27 controls enrollment in the release. The release has no diagnostic command parser. ROM and SDK startup logs can remain visible.
