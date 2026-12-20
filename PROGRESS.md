@@ -372,3 +372,7 @@ c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-
 ### README disclosure
 
 - Updated the AI-generated code disclaimer to distinguish project leadership, AI contributions and verified device coverage. Checked the Markdown heading and test record link. No runtime changes.
+
+### Installation quick start
+
+- README covers CI debug downloads, collecting a locally signed APK and ESP32 files, fresh installs, application-only updates and pairing. Removed an obsolete serial STATUS instruction from docs/build-test-release.md. Parsed all four PowerShell blocks and verified all four existing 2.0.2 binaries against SHA256SUMS.txt. No new build or device flash.

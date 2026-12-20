@@ -93,8 +93,8 @@ root.
 python -m esptool --chip esp32 --port COM3 write_flash --flash_size 4MB 0x1000 firmware/.pio/build/esp32/bootloader.bin 0x8000 firmware/.pio/build/esp32/partitions.bin 0x20000 firmware/.pio/build/esp32/firmware.bin
 ~~~
 
-Run `pio device monitor --port COM3 --baud 115200` to see the boot log. Send
-`STATUS` followed by a newline to check the current state. Close the monitor
+Run `pio device monitor --port COM3 --baud 115200` to see the boot log.
+Check live state in the paired PinLink app. Close the monitor
 before flashing again. Routine updates with the same partition
 map preserve the PinLink data in NVS. Erasing all flash clears it.
 
