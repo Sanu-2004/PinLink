@@ -39,7 +39,7 @@ typedef enum { FLOATING, PULL_UP, PULL_DOWN } PlPull;
 typedef enum { SAFE, HOLD, AUTONOMOUS } PlDisconnect;
 typedef enum { AND, OR, LOW, HIGH, RISING, FALLING, ABOVE, BELOW, CROSS_ABOVE, CROSS_BELOW,
                INSIDE, OUTSIDE, PHONE_CONNECTED, PHONE_DISCONNECTED, INTERVAL, CALENDAR } PlTest;
-typedef enum { SET, TOGGLE, PULSE, DUTY, GROUP, CANCEL, BLE_RECONNECT, BLE_DISCONNECT } PlActionType;
+typedef enum { SET, TOGGLE, PULSE, DUTY, GROUP, CANCEL, BLE_RECONNECT, BLE_DISCONNECT, SEND_NOTIFICATION } PlActionType;
 static inline bool pl_ble_action(unsigned type) {
     return type == BLE_RECONNECT || type == BLE_DISCONNECT;
 }
@@ -137,6 +137,7 @@ typedef struct {
     uint64_t pulseUntil, overrideUntil, offAt;
     int16_t value, restore; // -1 (floating) through 1000 (full duty)
     bool fromBle, fault, timed, timedValue;
+    uint8_t origin, timerEvent;
     uint32_t pausedMs;
     uint64_t switchAfter;
 } PlOutput;

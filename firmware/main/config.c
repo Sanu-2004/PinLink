@@ -91,7 +91,7 @@ static const char *tests[] = {"and","or","low","high","rising","falling","above"
                               "crossAbove","crossBelow","inside","outside",
                               "phoneConnected","phoneDisconnected","interval","calendar",NULL};
 static const char *actions[] = {"set","toggle","pulse","pwm","group","cancel",
-                                "bleReconnect","bleDisconnect",NULL};
+                                "bleReconnect","bleDisconnect","notify",NULL};
 static const char *units[] = {"raw","mV",NULL};
 
 static int choice(const cJSON *json, const char *key, const char **values, int fallback) {
@@ -216,7 +216,8 @@ bool pl_action_json(const cJSON *json, PlAction *a) {
     NUM(a->delay,"delayMs",0,PL_WAIT_MAX,0);
     NUM(a->name,"pendingId",0,65535,0);
     NUM(a->width,"widthMs",0,PL_PULSE_MAX,0);
-    if (pl_ble_action(a->type))
+    if (a->type==SEND_NOTIFICATION) { NUM(a->values[0],"slot",0,7,-1); }
+    if (a->type==SEND_NOTIFICATION || pl_ble_action(a->type))
         return !a->width && !pl_field(json,"pin") && !pl_field(json,"value") &&
                !pl_field(json,"targets");
     if (a->type == CANCEL) return a->name > 0;
@@ -376,6 +377,7 @@ static void add_actions(cJSON *arr, const PlAction *list, unsigned count) {
                 cJSON_AddNumberToObject(target,"pin",a->pins[j]);
                 cJSON_AddNumberToObject(target,"value",a->values[j]);
             }
+        } else if (a->type==SEND_NOTIFICATION) { JNUM("slot",a->values[0]);
         } else if (a->type != CANCEL && !pl_ble_action(a->type)) {
             JNUM("pin",a->pins[0]);
             if (a->type != TOGGLE) JNUM("value",a->values[0]);
@@ -523,7 +525,7 @@ static bool store(const char *data, const uint8_t epoch[16], uint64_t revision, 
 
 static bool read_slot(nvs_handle_t nvs, int slot, uint8_t epoch[16], uint64_t *revision, char **data) {
     size_t size = RECORD_MAX;
-    uint8_t *record __attribute__((cleanup(release_buffer))) = malloc(size);
+    uint8_t *record __attribute__((cleanup(release_buffer))) = allocate_json(size);
     if (!record) return false;
     if (nvs_get_blob(nvs,slot_name(slot),record,&size) != ESP_OK || size <= RECORD_HEADER ||
         memcmp(record,"PL01",4)) return false;
@@ -534,7 +536,7 @@ static bool read_slot(nvs_handle_t nvs, int slot, uint8_t epoch[16], uint64_t *r
     memcpy(&length,record+32,4);
     if (length != size-RECORD_HEADER || *revision > MAX_REVISION ||
         crc != pl_crc32(record+8,size-8)) return false;
-    *data = malloc(length+1);
+    *data = allocate_json(length+1);
     if (!*data) return false;
     memcpy(*data,record+RECORD_HEADER,length);
     (*data)[length] = 0;
@@ -542,6 +544,7 @@ static bool read_slot(nvs_handle_t nvs, int slot, uint8_t epoch[16], uint64_t *r
 }
 
 bool pl_load_config(void) {
+    jsonAllocationFailed=false;
     PlConfig *staging __attribute__((cleanup(release_buffer))) = malloc(sizeof *staging);
     if (!staging) return false;
     nvs_handle_t nvs;
@@ -551,7 +554,8 @@ bool pl_load_config(void) {
     if (nvs_open("pinlink",NVS_READWRITE,&nvs) == ESP_OK) {
         for (int i = 0; i < 2; ++i) (void)read_slot(nvs,i,epoch[i],&revision[i],&data[i]);
         nvs_close(nvs);
-    }
+    } else return false;
+    if (jsonAllocationFailed) {free(data[0]);free(data[1]);return false;}
     int latest = revision[1] > revision[0] ? 1 : 0;
     for (int i = 0; i < 2; ++i) {
         int slot = latest ^ i;
@@ -559,6 +563,7 @@ bool pl_load_config(void) {
         cJSON *root = pl_parse(data[slot],strlen(data[slot]));
         bool valid = root && pl_config_json(root,staging) == PL_OK;
         cJSON_Delete(root);
+        if (jsonAllocationFailed) {free(data[0]);free(data[1]);return false;}
         if (valid && pl_install(&pl_core,staging,true)) {
             set_version(data[slot],epoch[slot],revision[slot],slot);
             free(data[slot ^ 1]);

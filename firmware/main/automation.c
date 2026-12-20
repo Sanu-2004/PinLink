@@ -370,6 +370,8 @@ static void dispatch(PlCore *core, unsigned index, uint64_t now, uint64_t *claim
         record(core, i, now, SUPPRESSED, a->pins[0], 0, (pins & core->safetyBlocked) ?
                "maximum ON deadline" : override || (pins & timer->excluded)
                ? "manual override" : pins & faulty ? "input fault" : "higher priority action");
+    } else if (a->type==SEND_NOTIFICATION) {
+        record(core,i,now,DONE,-1,a->values[0],"notification");
     } else if (pl_ble_action(a->type)) {
         if (core->linkAction)
             record(core,i,now,SUPPRESSED,-1,0,"higher priority Bluetooth action");

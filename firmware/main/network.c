@@ -1,6 +1,7 @@
 #include "network.h"
 #include "device.h"
 #include "esp_wifi.h"
+#include "esp_wifi_default.h"
 #include "esp_netif.h"
 #include "esp_sntp.h"
 #include "esp_event.h"
@@ -24,7 +25,7 @@ static uint64_t sample;
 static char address[16],networks[8][33];
 static unsigned found;
 static atomic_int strength, reason;
-static atomic_bool scanning;
+static atomic_bool scanning,initFailed;
 static const char *atomic_state="Disabled";
 enum { CHANGE=1, SCAN=2, LOST=4, GOT=8, SCAN_COMPLETE=16 };
 
@@ -77,7 +78,14 @@ static bool init_wifi(void) {
     if (esp_netif_init()!=ESP_OK) return false;
     esp_err_t r=esp_event_loop_create_default();
     if (r!=ESP_OK && r!=ESP_ERR_INVALID_STATE) return false;
-    if (!esp_netif_create_default_wifi_sta()) return false;
+    // The SDK convenience constructor aborts on failure. Leave BLE and local rules running.
+    esp_netif_config_t sta=ESP_NETIF_DEFAULT_WIFI_STA();
+    esp_netif_t *iface=esp_netif_new(&sta);
+    if (!iface) return false;
+    if (esp_netif_attach_wifi_station(iface)!=ESP_OK || esp_wifi_set_default_wifi_sta_handlers()!=ESP_OK) {
+        esp_netif_destroy_default_wifi(iface);
+        return false;
+    }
     wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();
     cfg.nvs_enable=0;
     cfg.static_rx_buf_num=4;
@@ -116,6 +124,7 @@ static void run(void *arg) {
     uint64_t due=0,scanUntil=0;
     uint32_t flags;
     if (!init_wifi()) {
+        atomic_store(&initFailed,true);
         state("Wi-Fi resources unavailable");
         atomic_store(&scanning,false);
         for (;;) vTaskDelay(portMAX_DELAY);
@@ -192,9 +201,9 @@ static void run(void *arg) {
     }
 }
 static bool ensure_worker(void) {
-    if (worker) return true;
+    if (worker) return !atomic_load(&initFailed);
     if (heap_caps_get_free_size(MALLOC_CAP_8BIT)<74000 ||
-        xTaskCreate(run,"plWifi",4096,NULL,2,&worker)!=pdPASS) {
+        xTaskCreatePinnedToCore(run,"plWifi",4096,NULL,1,&worker,1)!=pdPASS) {
         state("Insufficient memory"); return false;
     }
     return true;

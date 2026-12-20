@@ -1,4 +1,5 @@
 #include "config.h"
+#include "remote_policy.h"
 #include "wire.h"
 #include "nvs.h"
 #include <assert.h>
@@ -92,8 +93,8 @@ static void start(bool connected) {
     pl_connect(c,connected,0);
     pl_tick(c,0);
 }
-static cJSON *golden(void) {
-    FILE *file=fopen("protocol/fixtures/golden.json","rb");
+static cJSON *fixture_json(const char *path) {
+    FILE *file=fopen(path,"rb");
     assert(file);
     char text[4096];
     const size_t length=fread(text,1,sizeof text-1,file);
@@ -101,6 +102,7 @@ static cJSON *golden(void) {
     text[length]=0;
     return pl_parse(text,length);
 }
+static cJSON *golden(void) {return fixture_json("protocol/fixtures/golden.json");}
 static void framing(void) {
     cJSON *shared=golden();
     const char *message=pl_string(shared,"ping");
@@ -344,6 +346,8 @@ static void guard_sequence_and_dry_run(void) {
 #include "touch_state.h"
 #include "rtc_codec.h"
 #include "sensor_codec.h"
+#include "remote_checks.h"
+#include "transport_checks.h"
 int main(void) {
     PlCalendarCursor cursor={0};
     assert(!pl_advance_minute(&cursor,2,100,1000,0,0)); // first observation
@@ -606,6 +610,28 @@ int main(void) {
     assert(pl_touch_sample(&touch,15880,1000)==6000);
     assert(!pl_touch_sample(&touch,15900,0) && touch.waitRelease);
     recovery();
+    memset(c,0,sizeof *c);
+    Grant g={.mask=WRITE_STATE|WRITE_TIMED,.high=1,.seconds=20,.interval=3};
+    assert(!pl_grant_valid(c,23,g));
+    c->config.pins[23].mode=OUTPUT;
+    assert(pl_remote_allowed(c,23,g,WRITE_STATE,1,3000));
+    assert(!pl_remote_allowed(c,23,g,WRITE_STATE,1,2999));
+    assert(!pl_remote_allowed(c,23,g,WRITE_TIMED,21,3000));
+    assert(!pl_remote_allowed(c,23,g,CANCEL_TIMED,0,3000));
+    c->owned=1ULL<<23;
+    assert(!pl_remote_allowed(c,23,g,WRITE_STATE,1,3000));
+    c->config.sensors[0].type=DS18_SENSOR;
+    assert(pl_grant_valid(c,40,(Grant){.mask=1<<TEMPERATURE}));
+    assert(!pl_grant_valid(c,40,(Grant){.mask=1<<HUMIDITY}));
+    assert(!pl_private(1,1,2,1) && !pl_private(1,-1,1,-1) && pl_private(1,1,1,1));
+    assert(!pl_fresh(3,3,0,0) && !pl_fresh(2,3,1,0) && pl_fresh(2,3,1,1));
+    assert(!pl_token_format("1234:abcdefghijklmnopqrstu/anything"));
+    PlAction notification={.type=SEND_NOTIFICATION};
+    assert(pl_validate_action(&c->config,&notification)==PL_OK);
+    notification.values[0]=8;
+    assert(pl_validate_action(&c->config,&notification)==PL_INVALID_PAYLOAD);
+    remote_checks();
+    adapter_checks();
     puts("PinLink host checks passed (simulated GPIO, monotonic clock and NVS).");
     return 0;
 }

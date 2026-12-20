@@ -160,6 +160,8 @@ static bool drive(PlCore *core, int pin, int value, uint64_t now) {
 
 void pl_safe(PlCore *core, int pin) {
     PlOutput *out = &core->outputs[pin];
+    if (out->pulseUntil) out->timerEvent=2;
+    out->origin=0;
     out->generation++;
     out->timed = false;
     out->pausedMs = 0;
@@ -217,8 +219,9 @@ rollback:
 }
 
 PlError pl_validate_action(const PlConfig *config, const PlAction *a) {
-    if (a->type > BLE_DISCONNECT || a->delay > PL_WAIT_MAX) return PL_INVALID_PAYLOAD;
+    if (a->type > SEND_NOTIFICATION || a->delay > PL_WAIT_MAX) return PL_INVALID_PAYLOAD;
     if (a->type == CANCEL) return a->name ? PL_OK : PL_INVALID_PAYLOAD;
+    if (a->type==SEND_NOTIFICATION) return !a->count && !a->width && a->values[0]<8 ? PL_OK:PL_INVALID_PAYLOAD;
     if (pl_ble_action(a->type)) return a->count || a->width ? PL_INVALID_PAYLOAD : PL_OK;
     if (!a->count || a->count > PL_GROUP || (a->type != GROUP && a->count != 1) ||
         (a->type == PULSE && (!a->width || a->width > PL_PULSE_MAX))) return PL_INVALID_PAYLOAD;
@@ -261,6 +264,8 @@ PlError pl_execute(PlCore *core, const PlAction *a, uint64_t now, bool fromBle) 
         PlOutput *out = &core->outputs[pin];
         const int value = a->type == TOGGLE ? out->value != 1 : a->values[i];
         const int restore = out->pulseUntil ? out->restore : out->value;
+        if (out->pulseUntil) out->timerEvent=2;
+        out->origin=fromBle?1:2;
         out->generation++;
         out->timed = false;
         out->pausedMs = 0;
@@ -288,7 +293,7 @@ bool pl_action_targets(const PlAction *action, int pin) {
 PlError pl_manual(PlCore *core, const PlAction *a, uint64_t now) {
     if (core->critical) return PL_HARDWARE_ERROR;
     if (!core->connected) return PL_BUSY;
-    if (a->type == CANCEL || a->type == TOGGLE || pl_ble_action(a->type))
+    if (a->type == CANCEL || a->type == TOGGLE || a->type==SEND_NOTIFICATION || pl_ble_action(a->type))
         return PL_INVALID_PAYLOAD;
     PlError error = pl_validate_action(&core->config, a);
     if (error != PL_OK) return error;
@@ -431,13 +436,14 @@ void pl_tick(PlCore *core, uint64_t now) {
         PlOutput *out = &core->outputs[pin];
         if (out->offAt && now >= out->offAt) {
             core->safetyBlocked|=UINT64_C(1)<<pin;
-            pl_safe(core,pin);
+            pl_safe(core,pin);out->timerEvent=1;
         }
         if (out->overrideUntil && now >= out->overrideUntil) {
             out->overrideUntil = 0;
             pl_safe(core, pin);
         }
         if (out->pulseUntil && now >= out->pulseUntil) {
+            out->timerEvent=1;
             out->pulseUntil = 0;
             out->timed = false;
             if (out->pulseGeneration == out->generation) (void)drive(core, pin, out->restore, now);

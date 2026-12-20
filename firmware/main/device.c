@@ -1,5 +1,6 @@
 #include "device.h"
 #include "network.h"
+#include "remote.h"
 #include "clock_state.h"
 #include "rtc_codec.h"
 #include "driver/i2c.h"
@@ -327,6 +328,7 @@ static cJSON *caps_json(void) {
     cJSON_AddNumberToObject(out,"rtcVersion",1);
     cJSON_AddNumberToObject(out,"clockVersion",1);
     cJSON_AddNumberToObject(out,"networkVersion",1);
+    cJSON_AddNumberToObject(out,"remoteVersion",1);
     cJSON_AddNumberToObject(out,"scheduleVersion",1);
     cJSON_AddNumberToObject(out,"countdownVersion",1);
     cJSON *drivers = cJSON_AddObjectToObject(out,"drivers");
@@ -556,6 +558,7 @@ static cJSON *state_json(uint64_t now) {
         cJSON *row=cJSON_CreateObject();
         cJSON_AddItemToArray(sensors,row);
         cJSON_AddNumberToObject(row,"id",i+1);
+        if(remote_mask(i+PL_PINS))cJSON_AddNumberToObject(row,"remote",remote_mask(i+PL_PINS));
         cJSON_AddBoolToObject(row,"valid",reading->valid);
         if (reading->sampled) cJSON_AddNumberToObject(row,"ageMs",now-reading->sampled);
         for (unsigned j=0;j<PROPERTIES;j++) if (reading->valid && pl_property(sensor->type,j))
@@ -568,6 +571,7 @@ static cJSON *state_json(uint64_t now) {
         cJSON *pin = cJSON_CreateObject();
         cJSON_AddItemToArray(pins,pin);
         cJSON_AddNumberToObject(pin,"pin",i);
+        if(remote_mask(i))cJSON_AddNumberToObject(pin,"remote",remote_mask(i));
         if (p->mode == OUTPUT || p->mode == PWM) {
             const PlOutput *o = &pl_core.outputs[i];
             cJSON_AddNumberToObject(pin,"value",o->value);
@@ -789,6 +793,7 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
     if (!strcmp(op,"hello") || !strcmp(op,"authenticate"))
         return authenticated ? "BUSY" : authorise(op,payload,result,now);
     if (!authenticated) return "UNAUTHORIZED";
+    if (!strcmp(op,"remote")) return remote_command(payload,result,now,generation);
     if (!strcmp(op,"network")) return pl_network_command(payload,result);
     if (!strcmp(op,"countdown")) {
         static const char *const policies[]={"restart","extend","ignore","pause","resume","cancel"};
@@ -892,6 +897,7 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
         if (sampling) { quietUntil=now+250; return "BUSY"; }
         PlError error = pl_commit(pl_field(payload,"config"),epoch,expected);
         if (error != PL_OK) return pl_error(error);
+        remote_changed();
         pl_ble_policy(pl_core.config.reconnect);
         quietUntil=0;
         memset(dueSensor,0,sizeof dueSensor);
@@ -913,7 +919,7 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
         historySent = pl_core.historySeq;
     } else if (!strcmp(op,"get_info")) {
         *result = cJSON_CreateObject();
-        cJSON_AddStringToObject(*result,"firmware","2.0.0");
+        cJSON_AddStringToObject(*result,"firmware","2.0.1");
         cJSON_AddNumberToObject(*result,"heapFree",heap_caps_get_free_size(MALLOC_CAP_8BIT));
         cJSON_AddNumberToObject(*result,"largestBlock",heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         cJSON_AddNumberToObject(*result,"dispatchStackFreeMin",uxTaskGetStackHighWaterMark(NULL));
@@ -1023,6 +1029,7 @@ static void reset_device(uint8_t kind) {
     ESP_LOGW(tag,"Reset confirmed. Applying safe states.");
     pl_critical(&pl_core);
     if (!resetPending) ESP_ERROR_CHECK(mark_reset(kind) ? ESP_OK : ESP_FAIL);
+    ESP_ERROR_CHECK(remote_reset()?ESP_OK:ESP_FAIL);
     ESP_ERROR_CHECK(pl_network_clear()?ESP_OK:ESP_FAIL);
     pl_ble_disconnect(pl_ble_session());
     ESP_ERROR_CHECK(pl_ble_clear_bonds() ? ESP_OK : ESP_FAIL);
@@ -1101,6 +1108,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(sensor_init() ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(pl_load_config() ? ESP_OK : ESP_FAIL);
     pl_network_start();
+    remote_start();
     pl_ble_policy(pl_core.config.reconnect);
     uint8_t pairNext = 0;
     if (nvs_get_u8(identity,"pair_next",&pairNext) == ESP_OK && pairNext) {
@@ -1119,6 +1127,8 @@ void app_main(void) {
             sensor_tick(now);
             calendar_tick(now);
             pl_tick(&pl_core,now);
+            if (!resetPending) remote_tick(now,authenticated,generation);
+            for(int i=0;i<PL_PINS;i++)pl_core.outputs[i].timerEvent=0;
             if (!pl_core.critical && pl_core.linkAction) {
                 pl_ble_rule_action(pl_core.linkAction);
                 pl_core.linkAction = 0;
