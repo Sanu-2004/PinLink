@@ -49,9 +49,17 @@ static int esp_http_client_read(int h,char *buffer,int length) {
 #define heap_caps_get_largest_free_block(x) mock.free
 #define heap_caps_get_minimum_free_size(x) mock.free
 #define uxTaskGetStackHighWaterMark(x) 1024
-#define xQueueReceive(q,j,wait) 0
+#define pdMS_TO_TICKS(ms) (ms)
+// Model real calls so GCC accepts both checked and intentionally ignored results.
+static int xQueueReceive(QueueHandle_t queue, void *item, unsigned wait) {
+    (void)queue; (void)item; (void)wait;
+    return 0;
+}
 #define xQueueCreate(n,size) ((n)==1?(void*)&mock:NULL)
-#define xQueueSend(q,j,wait) ((void)(j),pdTRUE)
+static int xQueueSend(QueueHandle_t queue, const void *item, unsigned wait) {
+    (void)queue; (void)item; (void)wait;
+    return pdTRUE;
+}
 #define vQueueDelete(q) ((void)0)
 #define xTaskCreatePinnedToCore(fn,name,stack,arg,pri,h,core) ((void)fn,pdPASS)
 #define esp_log_level_set(tag,level) ((void)0)

@@ -38,6 +38,9 @@ jobs:
         with:
           flutter-version: '3.38.10'
           channel: stable
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ''
       - run: sdkmanager "platform-tools" "platforms;android-33" "platforms;android-34" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
       - run: flutter pub get --enforce-lockfile
       - run: dart format --output=none --set-exit-if-changed lib test integration_test
