@@ -282,6 +282,27 @@ class _SimulatedLink implements WireLink {
       return;
     }
     switch (op) {
+      case 'remote':
+        success({
+          'epoch': board.epoch,
+          'configRevision': board.revision,
+          'revision': 2,
+          'grants': [],
+          'events': [],
+          'enabled': true,
+          'hasToken': true,
+          'bot': 'fixture_bot',
+          'status': 'Polling',
+          'user': 123,
+          'alerts': false,
+          'minimum': 10,
+          'quietFrom': 0,
+          'quietTo': 0,
+          'accepted': 0,
+          'failures': 0,
+          'drops': 0,
+          'lastAcceptedMs': 0,
+        });
       case 'subscribe_time_status':
       case 'get_time_status':
         success({'valid': false});

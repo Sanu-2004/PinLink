@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'automation_page.dart';
 import 'network_page.dart';
+import 'remote_page.dart';
 import 'controller.dart';
 import 'controls_page.dart';
 import 'pins_page.dart';
@@ -420,6 +422,39 @@ class SettingsPage extends StatelessWidget {
                   )
                 : null,
           ),
+        if (c.manifest?.raw['remoteVersion'] == 1)
+          ListTile(
+            leading: const Icon(Icons.send_outlined),
+            title: const Text('Telegram'),
+            subtitle: const Text('Bot, private access and notifications'),
+            onTap: c.ready
+                ? () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => RemotePage(c)),
+                  )
+                : null,
+          ),
+        if (c.deviceId != null &&
+            !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android)
+          ListTile(
+            leading: const Icon(Icons.open_in_new),
+            title: const Text('Open saved Telegram bot'),
+            onTap: () async {
+              final opened = await const MethodChannel(
+                'dev.pinlink/background_connection',
+              ).invokeMethod<bool>('openBot', {'device': c.deviceId});
+              if (context.mounted && opened != true) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Connect locally and refresh Telegram settings to save a verified bot.',
+                    ),
+                  ),
+                );
+              }
+            },
+          ),
         const Section('Controller'),
         if (c.deviceId == null)
           const Notice('Select a remembered controller or connect to one.'),
@@ -545,7 +580,7 @@ class SettingsPage extends StatelessWidget {
               if (await confirm(
                     context,
                     'Forget ${c.name}?',
-                    'This removes the saved controller, drafts and layout from this phone. Hold the board’s touch electrode for six seconds and release to transfer Bluetooth ownership.',
+                    'This removes the saved controller, drafts and layout from this phone. Wi-Fi and Telegram remain active until revoked or ownership is reset. Hold the board’s touch electrode for six seconds and release to transfer Bluetooth ownership.',
                     action: 'Forget',
                   ) &&
                   context.mounted) {
@@ -579,7 +614,7 @@ class SettingsPage extends StatelessWidget {
                           builder: (ctx) => AlertDialog(
                             title: const Text('Confirm on the board'),
                             content: const Text(
-                              'Within 30 seconds, hold the electrode for 1 to 2 seconds and release. Keep this connection open. To cancel, leave the electrode untouched for 30 seconds. After restart, forget the old bond in system Bluetooth settings and scan again. Verify the device and configuration after pairing.',
+                              'This clears Wi-Fi and Telegram credentials and access. Within 30 seconds, hold the electrode for 1 to 2 seconds and release. Keep this connection open. To cancel, leave the electrode untouched for 30 seconds. After restart, forget the old bond in system Bluetooth settings and scan again. Verify the device and configuration after pairing.',
                             ),
                             actions: [
                               TextButton(

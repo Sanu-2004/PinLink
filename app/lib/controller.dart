@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -791,6 +793,15 @@ class Controller extends ChangeNotifier {
     if (id == null) return;
     await disconnect();
     await storage.forget(id);
+    if (Platform.isAndroid) {
+      try {
+        await const MethodChannel(
+          'dev.pinlink/background_connection',
+        ).invokeMethod('saveBot', {'device': id, 'name': ''});
+      } on MissingPluginException {
+        /* unavailable */
+      }
+    }
     saved = await storage.list();
     _load({'id': id});
     deviceId = null;

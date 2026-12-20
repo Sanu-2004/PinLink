@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "id": 7,
+  "op": "remote",
+  "payload": {
+    "action": "apply",
+    "epoch": "00000000000000000000000000000001",
+    "configRevision": 3,
+    "revision": 2,
+    "grants": [{"id": 23, "mask": 13, "min": 0, "max": 1, "seconds": 60, "interval": 5}],
+    "alerts": true,
+    "minimum": 15,
+    "quietFrom": 1320,
+    "quietTo": 360,
+    "events": [{"event": 8, "id": 23, "message": "{name} timer finished at {utc}", "cooldown": 60}]
+  }
+}

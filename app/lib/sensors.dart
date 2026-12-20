@@ -59,6 +59,10 @@ class SensorList extends StatelessWidget {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (c.liveFresh &&
+                          c.draft == null &&
+                          reading?['remote'] != null)
+                        const Text('Telegram · Shared readings'),
                       Text(
                         [
                           '${sensorNames[s["driver"]]} on GPIO ${s["a"]}${s["b"] == 0 ? "" : " / ${s["b"]}"}',

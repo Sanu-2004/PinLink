@@ -224,6 +224,11 @@ class _PinsPageState extends State<PinsPage> {
                     );
                   },
           ),
+          if (c.livePin(cap.pin)?['remote'] case final int mask
+              when c.liveFresh && c.draft == null)
+            Text(
+              'Telegram · ${mask & 1 != 0 ? "Read " : ""}${mask & 14 != 0 ? "Write" : ""}',
+            ),
           if (c.livePin(cap.pin)?['owned'] == true)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),

@@ -197,7 +197,7 @@ Iterable<int> inputPins(Json condition) sync* {
 }
 
 Iterable<int> targets(Json action) sync* {
-  if (isPhoneAction(action['type'])) return;
+  if (action['type'] == 'notify' || isPhoneAction(action['type'])) return;
   if (action['type'] == 'group') {
     for (final target in objects(action['targets'])) {
       if (target['pin'] is int) yield target['pin'] as int;
@@ -312,6 +312,7 @@ String actionText(Json action) {
       'set ${objects(action['targets']).map((target) => "GPIO ${target['pin']} ${target['value'] == 1 ? 'HIGH' : 'LOW'}").join(', ')}',
     'cancel' => 'cancel pending action ${action['pendingId']}',
     'bleReconnect' => 'open the reconnect window for the remembered phone',
+    'notify' => 'send notification slot ${(action["slot"] ?? 0) + 1}',
     'bleDisconnect' => 'disconnect the phone and stop advertising',
     _ => 'choose an action',
   };
@@ -651,6 +652,16 @@ List<String> validateRule(Json rule, Json config, Manifest manifest) {
   }
   for (final action in [...then, ...otherwise]) {
     final type = action['type'];
+    if (type == 'notify') {
+      final slot = action['slot'];
+      if (manifest.raw['remoteVersion'] != 1 ||
+          slot is! int ||
+          slot < 0 ||
+          slot >= 8) {
+        errors.add('Choose a supported notification slot.');
+      }
+      continue;
+    }
     if (isPhoneAction(type)) {
       if (!manifest.phoneActions) {
         errors.add('Update the ESP32 firmware to use Bluetooth rule actions.');
@@ -808,6 +819,8 @@ Json normalizeConfig(Json source) {
         'targets': objects(
           a['targets'],
         ).map((t) => {'pin': t['pin'], 'value': t['value'] ?? 0}).toList()
+      else if (type == 'notify')
+        'slot': a['slot']
       else if (type != 'cancel' && !isPhoneAction(type)) ...{
         'pin': a['pin'],
         if (type != 'toggle') 'value': a['value'] ?? 0,

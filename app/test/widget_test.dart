@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pinlink/automation_page.dart';
@@ -9,8 +10,42 @@ import 'package:pinlink/model.dart';
 import 'support/simulated.dart';
 import 'package:pinlink/sensors.dart';
 import 'package:pinlink/network_page.dart';
+import 'package:pinlink/remote_page.dart';
 
 void main() {
+  testWidgets('authorized owner can configure Telegram grants and alerts', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(720, 3400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final board = SimulatedBoard();
+    final c = Controller(board, MemoryStore());
+    const channel = MethodChannel('dev.pinlink/background_connection');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => true);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await c.connect('sim');
+    await tester.pumpWidget(MaterialApp(home: RemotePage(c)));
+    await tester.pumpAndSettle();
+    expect(find.text('Hidden'), findsNWidgets(3));
+    await tester.tap(find.textContaining('GPIO 23'));
+    await tester.pumpAndSettle();
+    expect(find.text('Set ON / OFF'), findsOneWidget);
+    await tester.tap(find.text('Timed ON'));
+    await tester.pumpAndSettle();
+    expect(find.text('Maximum seconds'), findsOneWidget);
+    await tester.tap(find.text('Telegram dashboard preview'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('State hidden'), findsOneWidget);
+    expect(find.textContaining('Timed ON ≤ 60 s'), findsOneWidget);
+    await tester.tap(find.text('Add notification'));
+    await tester.pumpAndSettle();
+    expect(find.text('Slot 1 · Disabled'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    c.dispose();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('network onboarding requires a live authenticated device', (
     tester,
   ) async {
@@ -20,6 +55,13 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: NetworkPage(controller)));
     expect(find.textContaining('Reconnect to this controller'), findsOneWidget);
     expect(find.text('Save and test connection'), findsNothing);
+    await tester.pumpWidget(MaterialApp(home: RemotePage(controller)));
+    expect(find.textContaining('Reconnect over Bluetooth'), findsOneWidget);
+    expect(find.text('Bot token'), findsNothing);
+    expect(propertyOptions(['distance', 'temperature']), {
+      0: 'temperature',
+      3: 'distance',
+    });
     expect(board.ops, isEmpty);
   });
   testWidgets(

@@ -270,6 +270,7 @@ class Commands {
       ).toList();
       final replyBytes = switch (op) {
         'get_config' || 'apply_config' || 'get_rule_history' => maxMessage,
+        'remote' ||
         'network' ||
         'remote' ||
         'get_capabilities' ||

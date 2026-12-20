@@ -30,6 +30,7 @@ const _actions = {
   'group': 'Grouped outputs',
   'cancel': 'Cancel named pending action',
   'bleReconnect': 'Reconnect remembered phone',
+  'notify': 'Send Telegram notification',
   'bleDisconnect': 'Disconnect Bluetooth',
 };
 const _analogTests = {
@@ -54,6 +55,7 @@ Json _newAction(String type, {int delay = 0}) => <String, dynamic>{
   'type': type,
   'delayMs': delay,
   if (type == 'set' || type == 'pulse') 'value': 1,
+  if (type == 'notify') 'slot': 0,
   if (type == 'pwm') 'value': 500,
   if (type == 'pulse') 'widthMs': 200,
   if (type == 'group') 'targets': <Json>[],
@@ -1121,7 +1123,9 @@ class _RuleEditorState extends State<RuleEditor> {
           type,
           {
             for (final entry in _actions.entries)
-              if (!isPhoneAction(entry.key) || widget.manifest.phoneActions)
+              if (entry.key == 'notify'
+                  ? widget.manifest.raw['remoteVersion'] == 1
+                  : (!isPhoneAction(entry.key) || widget.manifest.phoneActions))
                 entry.key: entry.value,
           },
           (value) => changed(() {
@@ -1176,6 +1180,16 @@ class _RuleEditorState extends State<RuleEditor> {
                     ];
                   }),
             child: const Text('Add output'),
+          ),
+        ] else if (type == 'notify') ...[
+          choice<int>(
+            'Notification slot',
+            action['slot'],
+            {for (int i = 0; i < 8; i++) i: 'Slot ${i + 1}'},
+            (v) => changed(() => action['slot'] = v),
+          ),
+          const Text(
+            'After applying this rule, link the same slot and rule in Settings → Telegram.',
           ),
         ] else if (phone) ...[
           Text(

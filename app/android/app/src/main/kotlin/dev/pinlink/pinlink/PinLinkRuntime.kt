@@ -59,6 +59,23 @@ internal object PinLinkRuntime {
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "saveBot", "openBot" -> {
+                        val id = call.argument<String>("device")
+                        val name = call.argument<String>("name").orEmpty()
+                        val valid = Regex("[a-zA-Z0-9_]{5,32}")
+                        if (id == null || !id.matches(Regex("[a-fA-F0-9]{32}"))) {
+                            result.success(false)
+                        } else if (call.method == "saveBot") {
+                            preferences(app).edit().putString("bot_$id", name.takeIf { it.matches(valid) }).apply()
+                            result.success(true)
+                        } else {
+                            val bot = preferences(app).getString("bot_$id", null)
+                            result.success(bot != null && bot.matches(valid) && runCatching {
+                                app.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/$bot"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.isSuccess)
+                        }
+                    }
                     "timeZoneId" -> result.success(java.util.TimeZone.getDefault().id)
                     "state" -> result.success(state(app))
                     "setEnabled" -> {

@@ -9,6 +9,23 @@ import 'package:pinlink/wire.dart';
 import 'support/simulated.dart';
 
 void main() {
+  test('shared remote policy is bounded and does not grant permanent set', () {
+    final fixture = object(
+      jsonDecode(
+        File('../protocol/fixtures/remote-policy.json').readAsStringSync(),
+      ),
+    );
+    final grant = objects(fixture['payload']['grants']).single;
+    expect(grant['mask'] & 2, 0);
+    expect(grant['mask'] & 4, 4);
+    expect(grant['seconds'], 60);
+    expect(frames(fixture, 7, 23).every((f) => f.length <= 20), isTrue);
+    final config = SimulatedBoard().config;
+    final action = <String, dynamic>{'type': 'notify', 'slot': 7};
+    expect(targets(action), isEmpty);
+    expect(actionText(action), contains('slot 8'));
+    expect(normalizeConfig(config), config);
+  });
   test(
     'shared Phase 1 snapshot normalizes without losing safety or schedules',
     () {
