@@ -34,6 +34,10 @@ static void callback_for(int actor,const char *key,uint64_t now) {
     update(json,now);cJSON_Delete(json);
 }
 static void remote_checks(void) {
+    assert(timed_seconds("12min 3s")==723 && timed_seconds("12 * 60 + 3")==723);
+    assert(timed_seconds("1hr")==3600 && timed_seconds("500ms+500ms")==1);
+    assert(!timed_seconds("500ms") && !timed_seconds("1hr 1s") && !timed_seconds("10+"));
+    assert(!timed_seconds("3000000*3000000") && !timed_seconds("1min 3") && !timed_seconds("1.1"));
     init();assert(pl_install(c,&cfg,true));
     assert(allocate());
     cJSON *example=fixture_json("protocol/fixtures/remote-policy.json");
@@ -57,9 +61,9 @@ static void remote_checks(void) {
     strcpy(c->config.pins[23].label,"Desk fixture");
     menu(0,"",NULL);assert(!strstr(r->pending,"Desk fixture") && r->nhandles==0);
     r->policy.grants[23].mask=READ_STATE;
-    menu(0,"",NULL);assert(strstr(r->pending,"Value") && r->nhandles==2);
+    menu(0,"",NULL);assert(strstr(r->pending,"OFF") && r->nhandles==1);
     r->policy.grants[23].mask=READ_STATE|WRITE_STATE;
-    menu(0,"",NULL);assert(strstr(r->pending,"Value") && r->nhandles==4);
+    menu(0,"",NULL);assert(strstr(r->pending,"OFF") && r->nhandles==3);
     r->policy.grants[23].mask=WRITE_STATE;
     assert(!pl_grant_valid(c,19,r->policy.grants[23]));
     menu(0,"Status",NULL);
@@ -195,5 +199,34 @@ static void remote_checks(void) {
     PlAction local=set(23,1);assert(pl_execute(c,&local,39000,true)==PL_OK);
     close_session();assert(levels[23]);
     pl_tick(c,40000);assert(!levels[23]);
+    init();
+    cfg.pins[4]=cfg.pins[23];
+    cfg.pins[13]=(PlPin){.mode=PWM,.driver=SERVO_MODULE,.frequency=50,.resolution=14,
+        .zero=1000,.full=2000,.travel=120,.safe=-1,.maxOnSeconds=3,.sample=100,.filter=1};
+    PlRule *servo=rule(0,HIGH,4);
+    servo->tree[0].count=255;
+    servo->actions[0]=(PlAction){.type=DUTY,.angle=true,.count=1,.pins={13},.values={90},.delay=100};
+    servo->actions[1]=servo->actions[0];servo->actions[1].values[0]=0;
+    start(false);
+    Grant trigger={.mask=READ_STATE|WRITE_STATE,.interval=1,.high=1};
+    assert(!pl_grant_valid(c,4,trigger));
+    trigger.mask|=WRITE_TRIGGER;
+    assert(pl_grant_valid(c,4,trigger) && !pl_grant_valid(c,13,trigger));
+    r->policy.grants[4]=trigger;
+    menu(-1,"",NULL);
+    assert(strstr(r->pending,"Choose a control") && !strstr(r->pending,"GPIO 13"));
+    r->policy.grants[23].mask=0;
+    menu(-1,"",NULL);r->messageId=8;
+    assert(strstr(r->pending,"Runs automation") && strstr(r->pending,"Refresh"));
+    callback_for(123,r->handles[0].key,41000);
+    assert(!levels[4] && r->handles[0].kind==CONFIRM);
+    callback_for(123,r->handles[0].key,42000);
+    assert(levels[4]);
+    pl_tick(c,42005);pl_tick(c,42110);assert(levels[13]>0);
+    callback_for(123,r->handles[1].key,43000);
+    callback_for(123,r->handles[0].key,44000);
+    assert(!levels[4]);
+    pl_tick(c,44005);pl_tick(c,44110);assert(!levels[13]);
+    close_session();
     free(r);r=NULL;
 }

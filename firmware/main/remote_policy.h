@@ -2,7 +2,7 @@
 #include "core.h"
 #include <string.h>
 
-enum { READ_STATE=1, WRITE_STATE=2, WRITE_TIMED=4, CANCEL_TIMED=8 };
+enum { READ_STATE=1, WRITE_STATE=2, WRITE_TIMED=4, CANCEL_TIMED=8, WRITE_TRIGGER=16 };
 typedef struct {
     uint8_t mask;
     uint16_t low,high,seconds,interval,maxOn;
@@ -15,6 +15,29 @@ static inline bool pl_watch_output(const PlConfig *cfg,int pin) {
     }
     return false;
 }
+// A trigger grant delegates the configured one-hop actions only, never raw
+// downstream writes, radio control or another trigger cascade.
+static inline bool pl_trigger_eligible(const PlConfig *cfg,unsigned pin) {
+    if(pin>=PL_PINS || cfg->pins[pin].mode!=OUTPUT)return false;
+    bool found=false;
+    for(unsigned i=0;i<cfg->count;i++){
+        const PlRule *rule=cfg->rules+i;
+        if(!rule->enabled)continue;
+        bool uses=false;
+        for(unsigned j=0;j<rule->nodes;j++)
+            uses|=rule->tree[j].count==255 && rule->tree[j].pin==pin;
+        if(!uses)continue;
+        found=true;
+        if(rule->tree[0].test>=INTERVAL)return false;
+        for(unsigned k=0;k<rule->thenCount+rule->elseCount;k++){
+            const PlAction *a=rule->actions+k;
+            if(pl_ble_action(a->type))return false;
+            for(unsigned n=0;n<a->count;n++)
+                if(pl_watch_output(cfg,a->pins[n]))return false;
+        }
+    }
+    return found;
+}
 static inline bool pl_grant_valid(const PlCore *core,unsigned id,Grant g) {
     if (id>=PL_PINS+PL_SENSORS || g.interval>3600 || g.low>g.high) return false;
     if (id>=PL_PINS) {
@@ -25,9 +48,13 @@ static inline bool pl_grant_valid(const PlCore *core,unsigned id,Grant g) {
         return true;
     }
     const PlPin *p=core->config.pins+id;
-    if (!p->mode || g.mask & ~(READ_STATE|WRITE_STATE|WRITE_TIMED|CANCEL_TIMED)) return false;
+    if (!p->mode || g.mask & ~(READ_STATE|WRITE_STATE|WRITE_TIMED|CANCEL_TIMED|WRITE_TRIGGER)) return false;
+    if (g.mask&WRITE_TRIGGER) {
+        if (!(g.mask&WRITE_STATE) || (g.mask&(WRITE_TIMED|CANCEL_TIMED)) ||
+            !pl_trigger_eligible(&core->config,id))return false;
+    } else if ((g.mask&(WRITE_STATE|WRITE_TIMED|CANCEL_TIMED)) && pl_watch_output(&core->config,id))return false;
     if (!(g.mask&(WRITE_STATE|WRITE_TIMED|CANCEL_TIMED))) return true;
-    if (core->owned&(UINT64_C(1)<<id) || pl_watch_output(&core->config,id) || !g.interval) return false;
+    if (core->owned&(UINT64_C(1)<<id) || !g.interval) return false;
     if (g.maxOn && (g.maxOn>3600 || (p->maxOnSeconds && g.maxOn>p->maxOnSeconds) ||
         ((g.mask&WRITE_TIMED) && g.seconds>g.maxOn)))return false;
     if(p->driver==BUZZER_MODULE && (g.mask&WRITE_STATE) && !g.maxOn && !p->maxOnSeconds)return false;

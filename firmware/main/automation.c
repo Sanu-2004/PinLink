@@ -115,6 +115,7 @@ PlError pl_validate_rules(const PlConfig *cfg, const PlCapability *caps) {
 void pl_automation_reset(PlCore *core) {
     memset(core->rules, 0, sizeof core->rules);
     memset(core->timers, 0, sizeof core->timers);
+    core->remoteEdges=0;
     core->owned = 0;
     core->inhibited = 0;
     core->linkEvent = 0;
@@ -235,10 +236,10 @@ static const PlAction *action_for(const PlRule *r, const PlTimer *timer) {
     return &r->actions[timer->index + (timer->otherwise ? r->thenCount : 0)];
 }
 
-static void queue(PlCore *core, unsigned i, uint64_t now, bool otherwise, bool latched) {
+static void queue(PlCore *core, unsigned i, uint64_t now, bool otherwise, bool latched, bool remote) {
     const PlRule *r = &core->config.rules[i];
     if (!(otherwise ? r->elseCount : r->thenCount)) return;
-    if (now < core->rules[i].coolUntil || (!core->connected && !r->offline)) {
+    if (now < core->rules[i].coolUntil || (!core->connected && !r->offline && !remote)) {
         record(core, i, now, SUPPRESSED, -1, 0, now < core->rules[i].coolUntil ? "cooldown" : "offline");
         return;
     }
@@ -246,7 +247,7 @@ static void queue(PlCore *core, unsigned i, uint64_t now, bool otherwise, bool l
         if (core->timers[t].used) continue;
         const PlAction *first = &r->actions[otherwise ? r->thenCount : 0];
         core->timers[t] = (PlTimer){.due=now+r->delay+first->delay, .rule=i, .used=true,
-                                  .otherwise=otherwise, .latched=latched};
+                                  .otherwise=otherwise, .latched=latched,.remote=remote};
         core->rules[i].coolUntil = now + r->cooldown;
         core->rules[i].last = now;
         record(core, i, now, FIRED, -1, 0, otherwise ? "else" : "then");
@@ -302,29 +303,37 @@ static uint64_t evaluate_rule(PlCore *core, unsigned i, uint64_t now) {
             }
         } else due = (core->calendarDue & LEAF(i)) != 0;
         s->initialized = true;
-        if (due && (!r->guard || eval(r->tree,r->guard,levels,0))) queue(core,i,now,false,true);
+        if (due && (!r->guard || eval(r->tree,r->guard,levels,0))) queue(core,i,now,false,true,false);
         return 0;
     }
+    // The dispatcher sets these bits for a single evaluation only. A static
+    // HIGH never grants an unrelated future input permission to run offline.
+    bool remote=false;
+    for(unsigned j=0;core->remoteEdges && j<(r->guard?r->guard:r->nodes);j++)
+        if(r->tree[j].count==255 && (core->remoteEdges&BIT(r->tree[j].pin)))remote=true;
     const bool level = eval(r->tree, 0, levels, 0);
     if (!s->initialized) {
         s->initialized = true;
+        s->remotePending=false;
         s->level = level;
         s->matured = level && !r->startup;
         s->timing = level && r->startup;
         s->since = now;
     } else {
         if (s->level && !level) {
-            if (s->matured) queue(core, i, now, true, false);
+            if (s->matured) queue(core, i, now, true, false,remote);
             s->matured = s->timing = false;
         }
         if (!s->level && level) {
             s->timing = true;
+            s->remotePending=remote;
             s->since = now;
             s->edgeLatch = 0;
         }
         s->level = level;
     }
     if (!level && events && eval(r->tree,0,levels,events) && !s->edgeLatch) {
+        s->remotePending=remote;
         s->edgeLatch = events;
         s->since = now;
     }
@@ -338,7 +347,8 @@ static uint64_t evaluate_rule(PlCore *core, unsigned i, uint64_t now) {
     }
     if (s->edgeLatch && !eval(r->tree, 0, levels, s->edgeLatch)) s->edgeLatch = 0;
     if ((s->timing || s->edgeLatch) && now - s->since >= r->duration) {
-        queue(core, i, now, false, s->edgeLatch != 0);
+        queue(core, i, now, false, s->edgeLatch != 0,s->remotePending);
+        s->remotePending=false;
         s->matured = s->timing;
         s->timing = false;
         s->edgeLatch = 0;
@@ -353,7 +363,7 @@ static void dispatch(PlCore *core, unsigned index, uint64_t now, uint64_t *claim
     const unsigned i = timer->rule;
     const PlRule *r = &core->config.rules[i];
     const PlRuleState *s = &core->rules[i];
-    if (!s->healthy || (!core->connected && !r->offline) ||
+    if (!s->healthy || (!core->connected && !r->offline && !timer->remote) ||
         (timer->latched ? (r->guard && !eval(r->tree, r->guard, s->leaves, 0))
                         : (s->level == timer->otherwise))) {
         timer->used = false;
@@ -399,6 +409,7 @@ static void dispatch(PlCore *core, unsigned index, uint64_t now, uint64_t *claim
                    result==PL_BUSY ? "output interlock" : "GPIO write failed");
             return;
         }
+        for (unsigned j=0;j<a->count;j++)core->outputs[a->pins[j]].remoteAction=timer->remote;
         for (unsigned j = 0; j < a->count; ++j)
             record(core, i, now, DONE, a->pins[j], core->outputs[a->pins[j]].value, "applied");
     }
@@ -412,6 +423,7 @@ void pl_automation_tick(PlCore *core, uint64_t now) {
     uint64_t faulty = 0;
     for (unsigned i = 0; i < core->config.count && !core->critical; ++i)
         faulty |= evaluate_rule(core, i, now);
+    core->remoteEdges=0;
     if (core->critical) return;
     core->calendarDue = 0;
     core->inhibited = faulty;

@@ -29,6 +29,7 @@ static int esp_http_client_init(esp_http_client_config_t *config) {
     return 1;
 }
 #define esp_http_client_set_header(h,k,v) ESP_OK
+#define esp_http_client_set_url(h,path) ESP_OK
 #define esp_http_client_open(h,n) mock.openError
 #define esp_http_client_write(h,b,n) (mock.sent++,(n))
 #define esp_http_client_fetch_headers(h) 0
@@ -62,10 +63,14 @@ static int esp_http_client_read(int h,char *buffer,int length) {
 static void adapter_checks(void) {
     TgJob j={.method=TG_POLL,.body="{}",.network=1,.deadline=11000};
     mock.text="{\"ok\":true,\"result\":[]}";mock.complete=true;mock.free=70000;mock.status=200;
-    perform(&j);assert(j.reply && mock.sent==1 && mock.closed==1);
+    perform(&j);assert(j.reply && mock.sent==1 && !mock.closed);
+    cJSON_Delete(j.reply);j.reply=NULL;mock.position=0;
+    perform(&j);assert(j.reply && mock.sent==2 && !mock.closed);
+    adapter_invalidate();j.generation=adapter_generation();
+    expire_client();assert(mock.closed==1);
     cJSON_Delete(j.reply);j.reply=NULL;
     mock.openError=ESP_FAIL; // DNS, TLS hostname or certificate verification failed
-    j.status=0;perform(&j);assert(!j.reply && !j.status && mock.sent==1 && mock.closed==2);
+    j.status=0;perform(&j);assert(!j.reply && !j.status && mock.sent==2 && mock.closed==2);
     mock.openError=0;mock.complete=false;
     perform(&j);assert(!j.reply && mock.closed==3);
     mock.position=0;mock.complete=true;mock.text="{invalid";

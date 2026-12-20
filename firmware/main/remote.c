@@ -33,7 +33,7 @@ typedef struct {
     Grant grants[ENDPOINTS];
     Alert events[ALERTS];
 } Policy;
-enum {NAV=10,EDIT_VALUE,CONFIRM,RULE_PAGE};
+enum {NAV=10,EDIT_VALUE,CONFIRM,RULE_PAGE,PICKER};
 typedef struct {
     char key[25];
     unsigned generation;
@@ -88,7 +88,16 @@ static void close_session(void) {
     free(r->pending); r->pending=NULL;
     if (r->alert>=0) r->drops++;
     r->alert=-1; r->lastUpdate=0;
+    pl_core.remoteEdges=0;
+    for(unsigned i=0;i<PL_TIMERS;i++)if(pl_core.timers[i].remote)pl_core.timers[i].used=false;
+    for(unsigned i=0;i<pl_core.config.count;i++){
+        PlRuleState *state=pl_core.rules+i;
+        if(state->remotePending){
+            state->timing=false;state->edgeLatch=0;state->remotePending=false;
+        }
+    }
     for (unsigned i=0;i<PL_PINS;i++) {
+        if (pl_core.outputs[i].remoteAction) pl_safe(&pl_core,i);
         if (r->owned[i] && r->owned[i]==pl_core.outputs[i].generation) pl_safe(&pl_core,i);
         r->owned[i]=0;
     }
@@ -247,6 +256,7 @@ static cJSON *report(void) {
     Policy *p=&r->policy;
 #define N(k,v) cJSON_AddNumberToObject(o,k,v)
 #define B(k,v) cJSON_AddBoolToObject(o,k,v)
+    B("triggerGrants",true);
     N("revision",p->revision); N("configRevision",pl_version.revision);
     cJSON_AddStringToObject(o,"epoch",pl_version.epoch);
     cJSON_AddStringToObject(o,"status",r->status);
@@ -397,6 +407,27 @@ static void button(cJSON *keys,const char *text,int i,int op,int value,int kind)
     cJSON_AddItemToArray(keys,row);cJSON_AddItemToArray(row,b);
     cJSON_AddStringToObject(b,"text",text);cJSON_AddStringToObject(b,"callback_data",h->key);
 }
+// Pack adjacent controls without changing their opaque callback handles.
+static void pair_buttons(cJSON *keys) {
+    int count=cJSON_GetArraySize(keys);
+    if (count<2)return;
+    cJSON *last=cJSON_DetachItemFromArray(keys,count-1);
+    cJSON *b=cJSON_DetachItemFromArray(last,0);
+    if (b)cJSON_AddItemToArray(cJSON_GetArrayItem(keys,count-2),b);
+    cJSON_Delete(last);
+}
+static const char *control_name(int id) {
+    if (*label(id))return label(id);
+    if(id>=PL_PINS)return "Sensor";
+    const PlPin *p=pl_core.config.pins+id;
+    if(p->driver==SERVO_MODULE)return "Servo";
+    switch(p->mode){
+        case ADC:return "Analog";
+        case INPUT:return "Input";
+        case PWM:return "PWM";
+        default:return "Switch";
+    }
+}
 static void menu(int start,const char *note,const Handle *confirm) {
     r->nhandles=0;
     cJSON *o=cJSON_CreateObject();
@@ -406,11 +437,32 @@ static void menu(int start,const char *note,const Handle *confirm) {
     cJSON_AddNumberToObject(o,"chat_id",r->policy.chat);
     cJSON *keys=cJSON_AddArrayToObject(cJSON_AddObjectToObject(o,"reply_markup"),"inline_keyboard");
     char text[512];
+    int visible[ENDPOINTS],total=0;
+    for(int k=0;k<ENDPOINTS;k++)if(r->policy.grants[k].mask)visible[total++]=k;
+    int page=start<0?-start-1:0;
+    bool picker=start<0 && total>1;
+    if(start<0)start=0;
     int i=start>=ENDPOINTS?0:start;
     for(int n=0;n<ENDPOINTS && !r->policy.grants[i].mask;n++) i=(i+1)%ENDPOINTS;
     Grant g=r->policy.grants[i];
     snprintf(text,sizeof text,"%s\n%s",pl_device_name,note);
-    if(start>=ENDPOINTS && r->policy.ruleReads) {
+    if(picker) {
+        int pages=(total+5)/6;
+        page%=pages;
+        snprintf(text,sizeof text,"🏠 %s  ·  Devices\nChoose a control  ·  %d / %d",pl_device_name,page+1,pages);
+        for(int k=page*6;k<total && k<page*6+6;k++) {
+            int id=visible[k];
+            char title[96];
+            snprintf(title,sizeof title,"%s %d · %s",id<PL_PINS?"GPIO":"Module",id,control_name(id));
+            button(keys,title,id,0,0,NAV);
+            if(k%2)pair_buttons(keys);
+        }
+        if(pages>1) {
+            button(keys,"‹ Previous",(page+pages-1)%pages,0,0,PICKER);
+            button(keys,"Next ›",(page+1)%pages,0,0,PICKER);
+            pair_buttons(keys);
+        }
+    } else if(start>=ENDPOINTS && r->policy.ruleReads) {
         unsigned index=(start-ENDPOINTS)%PL_RULES;
         for(unsigned k=0;k<PL_RULES && !(r->policy.ruleReads&(UINT32_C(1)<<index));k++)index=(index+1)%PL_RULES;
         if(!valid_alert(&r->policy,&(Alert){.event=9,.id=index})){cJSON_Delete(o);return;}
@@ -430,16 +482,21 @@ static void menu(int start,const char *note,const Handle *confirm) {
             shown++;
         }
         button(keys,"Next rule",ENDPOINTS+(index+1)%PL_RULES,0,0,RULE_PAGE);
-        button(keys,"Dashboard",0,0,0,NAV);
+        button(keys,"🏠 Devices",0,0,0,PICKER);pair_buttons(keys);
     } else if (confirm) {
         snprintf(text,sizeof text,"%s\n%s (#%d) - %s %d%s?",pl_device_name,label(i),i,
             confirm->op==WRITE_TIMED?"ON for":confirm->op==CANCEL_TIMED?"Cancel timer, set OFF":"Set",
             confirm->value,confirm->op==WRITE_TIMED?" seconds":"");
+        if (confirm->op==WRITE_STATE && pl_core.config.pins[i].mode==OUTPUT)
+            snprintf(text,sizeof text,"%s\nGPIO %d · %s\nTurn %s?",pl_device_name,i,control_name(i),confirm->value?"ON":"OFF");
+        if (g.mask&WRITE_TRIGGER) {snprintf(text+strlen(text),sizeof text-strlen(text),"\nRuns automation, including while Bluetooth is disconnected.");}
         button(keys,"Confirm",i,confirm->op,confirm->value,CONFIRM);
-        button(keys,"Cancel",i,0,0,NAV);
+        button(keys,"Cancel",i,0,0,NAV);pair_buttons(keys);
     } else if (g.mask) {
 #define LINE(...) snprintf(text+strlen(text),sizeof text-strlen(text),__VA_ARGS__)
-        LINE("\n%s (#%d)",label(i),i);
+        if (i<PL_PINS) {LINE("\nGPIO %d %s",i,control_name(i));}
+        else {LINE("\n%s (#%d)",control_name(i),i);}
+        if (i<PL_PINS && (g.mask&WRITE_TRIGGER)) {LINE("\nRuns automation");}
         if (i>=PL_PINS) {
             const char *units[]={"C","%","hPa","cm","lux"};
             for(int p=0;p<PROPERTIES;p++)if (g.mask&(1u<<p)) {
@@ -452,7 +509,11 @@ static void menu(int start,const char *note,const Handle *confirm) {
             const char *unit=p->driver==SERVO_MODULE?" degrees":p->mode==PWM?" / 1000":"";
             if (g.mask&READ_STATE) {
                 int v;
-                if (reading(i,0,&v)) {LINE("\nValue %d%s",v,unit);}
+                if (reading(i,0,&v)) {
+                    if(p->mode==OUTPUT){LINE("\n%s",v?"🟢 ON":"⚪ OFF");}
+                    else if(p->driver==SERVO_MODULE && v<0){LINE("\nSignal released");}
+                    else {LINE("\nValue %d%s",v,unit);}
+                }
                 else {LINE("\nUnavailable");}
                 if (p->mode==ADC || p->mode==INPUT) {
                     PlSample *s=pl_core.samples+i;
@@ -465,8 +526,9 @@ static void menu(int start,const char *note,const Handle *confirm) {
             }
             if (g.mask&WRITE_STATE) {
                 if (p->mode==OUTPUT) {
-                    if (g.high)button(keys,"ON",i,WRITE_STATE,1,0);
-                    if (!g.low)button(keys,"OFF",i,WRITE_STATE,0,0);
+                    if (g.high)button(keys,"🟢 ON",i,WRITE_STATE,1,0);
+                    if (!g.low)button(keys,"⚪ OFF",i,WRITE_STATE,0,0);
+                    if(g.high && !g.low)pair_buttons(keys);
                 } else {
                     char desc[60];snprintf(desc,sizeof desc,"Set %u to %u%s",g.low,g.high,unit);
                     button(keys,desc,i,WRITE_STATE,0,EDIT_VALUE);
@@ -485,12 +547,12 @@ static void menu(int start,const char *note,const Handle *confirm) {
             }
             if (g.mask&CANCEL_TIMED)button(keys,"Cancel remote timer",i,CANCEL_TIMED,0,0);
         }
-        button(keys,"Refresh",i,0,0,NAV);
-        button(keys,"Next",(i+1)%ENDPOINTS,0,0,NAV);
+        button(keys,"↻ Refresh",i,0,0,NAV);
+        if(total>1){button(keys,"🏠 Devices",0,0,0,PICKER);pair_buttons(keys);}
     } else {LINE("\nNo shared controls");}
 #undef LINE
     if (!confirm && start<ENDPOINTS && r->policy.ruleReads)button(keys,"Rule status",ENDPOINTS,0,0,RULE_PAGE);
-    snprintf(text+strlen(text),sizeof text-strlen(text),"\nUTC %lu - snapshot, controls expire in 60 s",(unsigned long)pl_core.utcSeconds);
+    snprintf(text+strlen(text),sizeof text-strlen(text),"\n\n🕒 %02u:%02u UTC  ·  Valid for 60 s\n/menu to reopen",(unsigned)(pl_core.utcSeconds/3600%24),(unsigned)(pl_core.utcSeconds/60%60));
     cJSON_AddStringToObject(o,"text",text);
     free(r->pending);r->pending=cJSON_PrintUnformatted(o);r->method=edit?TG_EDIT:TG_SEND;
     cJSON_Delete(o);
@@ -508,7 +570,9 @@ static bool execute(Handle h,uint64_t now) {
         h.value*1000<p->minSwitchMs))return false;
     PlAction a={.type=p->mode==PWM?DUTY:SET,.angle=p->driver==SERVO_MODULE,
         .count=1,.pins={i},.values={h.op==WRITE_TIMED?1:h.value}};
+    bool transition=o->value!=a.values[0] && (r->policy.grants[i].mask&WRITE_TRIGGER);
     if (pl_validate_action(&pl_core.config,&a)!=PL_OK || pl_execute(&pl_core,&a,now,false)!=PL_OK)return false;
+    if (transition)pl_core.remoteEdges|=BIT64(i);
     unsigned maxOn=r->policy.grants[i].maxOn;
     if (maxOn && (a.angle || a.values[0])) {
         uint64_t deadline=now+maxOn*1000u;
@@ -522,6 +586,50 @@ static bool execute(Handle h,uint64_t now) {
     return true;
 }
 static bool equal(const char *s,const char *b){return s && !strcmp(s,b);}
+// Telegram timed ON uses whole seconds. Parse bounded sums of products
+// in milliseconds before converting, without truncating a fractional second.
+static int timed_seconds(const char *s) {
+    enum { MAX_MS=3600000 };
+    if(!s || strlen(s)>96)return 0;
+    unsigned total=0;
+    bool adjacent=false;
+    do {
+        unsigned product=1,scale=0;
+        for(;;) {
+            s+=strspn(s," ");
+            if(*s<'0' || *s>'9')return 0;
+            unsigned n=0;
+            while(*s>='0' && *s<='9'){
+                n=n*10+(*s++-'0');
+                if(n>MAX_MS)return 0;
+            }
+            if(n && product>MAX_MS/n)return 0;
+            product*=n;
+            s+=strspn(s," ");
+            unsigned unit=0;
+            if(!strncmp(s,"ms",2)){unit=1;s+=2;}
+            else if(!strncmp(s,"min",3)){unit=60000;s+=3;}
+            else if(!strncmp(s,"hr",2)){unit=MAX_MS;s+=2;}
+            else if(*s=='s'){unit=1000;s++;}
+            else if(*s=='h'){unit=MAX_MS;s++;}
+            if(unit && scale)return 0;
+            if(unit)scale=unit;
+            s+=strspn(s," ");
+            if(*s!='*')break;
+            s++;
+        }
+        if(adjacent && !scale)return 0;
+        adjacent=*s && *s!='+';
+        if(adjacent && !scale)return 0;
+        if(!scale)scale=1000;
+        if(product>(MAX_MS-total)/scale)return 0;
+        total+=product*scale;
+        if(!*s)break;
+        if(*s=='+')s++;
+    }while(true);
+    return total%1000?0:(int)(total/1000);
+}
+
 static void update(const cJSON *u,uint64_t now) {
     const cJSON *q=pl_field(u,"callback_query"),*m=pl_field(q?q:u,"message");
     const cJSON *from=pl_field(q?q:m,"from"),*chat=pl_field(m,"chat");
@@ -539,7 +647,7 @@ static void update(const cJSON *u,uint64_t now) {
             return;
         }
     }
-    if (!pl_private(user,id,r->policy.user,r->policy.chat) || now<r->lastMessage+500)return;
+    if (!pl_private(user,id,r->policy.user,r->policy.chat) || now<r->lastMessage+(q?150:400))return;
     r->lastMessage=now;
     Handle h=r->input;r->input.until=0;
     if (q) {
@@ -552,21 +660,30 @@ static void update(const cJSON *u,uint64_t now) {
         h=r->handles[j];r->nhandles=0;
         if (now>=h.until)return;
         r->edit=true;
+        if (h.kind==PICKER) {menu(-1-h.endpoint,"",NULL);return;}
         if (h.kind==NAV || h.kind==RULE_PAGE) {menu(h.endpoint,"Dashboard",NULL);return;}
     } else if (equal(s,"/rules") && r->policy.ruleReads) {menu(ENDPOINTS,"",NULL);return;
     } else if (equal(s,"/menu") || equal(s,"/start") || equal(s,"/status") ||
         equal(s,"/cancel") || equal(s,"/help")) {
-        menu(0,"Select a control. /cancel returns here.",NULL);return;
+        menu(-1,"Control panel",NULL);return;
     } else {
-        if (!s || !h.until || !*s || strlen(s)>4 || strspn(s,"0123456789")!=strlen(s))return;
-        h.kind=0;h.value=atoi(s);
+        if (!s || !h.until || !*s)return;
+        h.kind=0;
+        if(h.op==WRITE_TIMED) {
+            int seconds=timed_seconds(s);
+            if(!seconds){menu(h.endpoint,"Use whole seconds, e.g. 1min 5s.",NULL);return;}
+            h.value=seconds;
+        } else {
+            if(strlen(s)>4 || strspn(s,"0123456789")!=strlen(s))return;
+            h.value=atoi(s);
+        }
     }
     int i=h.endpoint;
     if (!pl_fresh(now,h.until,generation_of(i),h.generation)) {menu(i,"Expired",NULL);return;}
     Grant g=r->policy.grants[i];
     if (h.kind==EDIT_VALUE) {
         char prompt[90];snprintf(prompt,sizeof prompt,"Reply with %d to %d%s within 60 seconds.",
-            h.op==WRITE_TIMED?1:g.low,h.op==WRITE_TIMED?g.seconds:g.high,h.op==WRITE_TIMED?" seconds":"");
+            h.op==WRITE_TIMED?1:g.low,h.op==WRITE_TIMED?g.seconds:g.high,h.op==WRITE_TIMED?" seconds (e.g. 1min 5s or 2*10)":"");
         r->input=h;r->input.until=now+60000;menu(i,prompt,NULL);
     } else if (h.kind==CONFIRM) {
         bool ok=execute(h,now);
@@ -701,7 +818,7 @@ static void received(TgJob *j,uint64_t now) {
             j->status==429?"Rate limited":"Request failed";
         return;
     }
-    r->tries=0;r->after=now+100;
+    r->tries=0;r->after=now;
     if (j->method==TG_ID) {
         const char *name=pl_string(result,"username");
         if (!name || !*name || strlen(name)>=sizeof r->username || !cJSON_IsTrue(pl_field(result,"is_bot"))) {

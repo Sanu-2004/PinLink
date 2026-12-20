@@ -26,11 +26,25 @@ static bool current(const TgJob *j) {
     return j->generation==tg_generation() && j->network==pl_network_generation() &&
         pl_network_online() && pl_now()<j->deadline;
 }
+// Owned exclusively by the Telegram worker. Never retry an ambiguous POST.
+static esp_http_client_handle_t session;
+static unsigned sessionEpoch,sessionNetwork;
+static uint64_t openedAt,usedAt;
+static void release_client(void) {
+    if (session) esp_http_client_cleanup(session);
+    session=0;
+}
+static void expire_client(void) {
+    uint64_t now=pl_now();
+    if (session && (sessionEpoch!=tg_generation() || sessionNetwork!=pl_network_generation() ||
+        !pl_network_online() || now-usedAt>=8000 || now-openedAt>=300000)) release_client();
+}
 static void perform(TgJob *j) {
     enum { LIMIT=4096 };
+    expire_client();
     if (!current(j) || j->method>TG_COMMANDS) return;
-    if (heap_caps_get_free_size(MALLOC_CAP_8BIT)<53000 ||
-        heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<19000) { j->status=-2; return; }
+    if (heap_caps_get_free_size(MALLOC_CAP_8BIT)<(session?26000:53000) ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<(session?6000:19000)) { release_client(); j->status=-2; return; }
     char *response=NULL;
     char path[160];
     snprintf(path,sizeof path,"/bot%s/%s",j->token,methods[j->method]);
@@ -40,7 +54,13 @@ static void perform(TgJob *j) {
         .disable_auto_redirect=true,.method=HTTP_METHOD_POST,
         .timeout_ms=6000,.buffer_size=768,.buffer_size_tx=768,
     };
-    esp_http_client_handle_t h=esp_http_client_init(&cfg);
+    if (!session) {
+        session=esp_http_client_init(&cfg);
+        sessionEpoch=j->generation;
+        sessionNetwork=j->network;
+        openedAt=pl_now();
+    } else if (esp_http_client_set_url(session,path)!=ESP_OK) release_client();
+    esp_http_client_handle_t h=session;
     int size=strlen(j->body),n=0;
     bool complete=false;
     if (h && current(j) &&
@@ -58,9 +78,9 @@ static void perform(TgJob *j) {
         }
         complete=esp_http_client_is_complete_data_received(h);
     }
-    if (h) esp_http_client_cleanup(h);
+    usedAt=pl_now();
     explicit_bzero(path,sizeof path);
-    if (!response)return;
+    if (!response){release_client();return;}
     response[n]=0;
     if (current(j) && complete && n>0 && n<LIMIT) {
         unsigned tokens=0;
@@ -69,11 +89,12 @@ static void perform(TgJob *j) {
     } else if (n>=LIMIT) j->status=-3;
     explicit_bzero(response,LIMIT+1);
     free(response);
+    if (!j->reply || j->status!=200 || !current(j)) release_client();
 }
 static void poller(void *unused) {
     TgJob *job;
     for (;;) {
-        if (xQueueReceive(requests,&job,portMAX_DELAY)!=pdTRUE) continue;
+        if (xQueueReceive(requests,&job,pdMS_TO_TICKS(1000))!=pdTRUE) {expire_client();continue;}
         perform(job);
         atomic_store(&stackMargin,uxTaskGetStackHighWaterMark(NULL));
         atomic_store(&minimumHeap,heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));

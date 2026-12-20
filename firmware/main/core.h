@@ -111,7 +111,7 @@ typedef struct {
     uint64_t sampled, candidateSince, readAfter, motionAt, inactiveAt;
 } PlSample;
 typedef struct {
-    bool initialized, level, matured, timing, healthy;
+    bool initialized, level, matured, timing, healthy, remotePending;
     uint32_t leaves, edgeLatch;
     uint64_t since, coolUntil, last;
 } PlRuleState;
@@ -130,13 +130,13 @@ typedef struct {
     uint64_t due;
     uint64_t excluded;
     uint8_t rule, index;
-    bool used, otherwise, latched;
+    bool used, otherwise, latched, remote;
 } PlTimer;
 typedef struct {
     uint32_t generation, pulseGeneration;
     uint64_t pulseUntil, overrideUntil, offAt;
     int16_t value, restore; // -1 (floating) through 1000 (full duty)
-    bool fromBle, fault, timed, timedValue;
+    bool fromBle, fault, timed, timedValue, remoteAction;
     uint8_t origin, timerEvent;
     uint32_t pausedMs;
     uint64_t switchAfter;
@@ -158,7 +158,7 @@ typedef struct {
     PlTimer timers[PL_TIMERS];
     PlHistory history[PL_HISTORY];
     uint32_t historySeq, utcSeconds;
-    uint64_t owned, inhibited, tickTime, safetyBlocked;
+    uint64_t owned, inhibited, tickTime, safetyBlocked, remoteEdges;
     bool connected, critical;
     uint32_t calendarDue;
     uint16_t minute;

@@ -161,6 +161,7 @@ static bool drive(PlCore *core, int pin, int value, uint64_t now) {
 void pl_safe(PlCore *core, int pin) {
     PlOutput *out = &core->outputs[pin];
     if (out->pulseUntil) out->timerEvent=2;
+    out->remoteAction=false;
     out->origin=0;
     out->generation++;
     out->timed = false;
@@ -265,6 +266,7 @@ PlError pl_execute(PlCore *core, const PlAction *a, uint64_t now, bool fromBle) 
         const int value = a->type == TOGGLE ? out->value != 1 : a->values[i];
         const int restore = out->pulseUntil ? out->restore : out->value;
         if (out->pulseUntil) out->timerEvent=2;
+        out->remoteAction=false;
         out->origin=fromBle?1:2;
         out->generation++;
         out->timed = false;
@@ -380,7 +382,7 @@ void pl_connect(PlCore *core, bool connected, uint64_t now) {
     if (connected) return;
     for (unsigned i=0;i<PL_TIMERS;i++) {
         PlTimer *timer=&core->timers[i];
-        if (timer->used && !core->config.rules[timer->rule].offline) timer->used=false;
+        if (timer->used && !timer->remote && !core->config.rules[timer->rule].offline) timer->used=false;
     }
     for (int pin = 0; pin < PL_PINS; ++pin) {
         PlOutput *out = &core->outputs[pin];
