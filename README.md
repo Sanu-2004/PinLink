@@ -22,14 +22,12 @@ and Settings. Open the GPIO27 touch window to pair directly with Android over
 Bluetooth. The board remembers its bonded owner.
 An iOS host project is included.
 
-## 🤖 AI-generated code disclaimer
-
-[Sanu-2004](https://github.com/Sanu-2004) created PinLink, designed how it should work, and guided development through hands-on testing with an ESP32 and Android phone. OpenAI Codex generated portions of the firmware, Flutter app, tests, and documentation.
-
-PinLink uses automated tests and real-device checks. The [project log](PROGRESS.md) records what passed and which hardware scenarios still need testing.
-
 ## Duration entry in PinLink 2.0.2
 
 In duration fields, enter a plain number in the displayed unit or use `us`, `ms`, `s`, `min`, `hr`. For example, enter `20min` instead of `1200000` in a millisecond field. `12min 3s` equals `12*60*1000+3000` there. In a seconds field the equivalent is `12*60+3`. Multiplication and division precede addition and subtraction. Each product can contain one unit. Results must fit the original limits exactly. The calendar clock picker is unchanged. Stored values and the BLE protocol retain their original integer units.
 
 Telegram timed ON accepts whole seconds, compound units and integer sums/products such as `1min 5s` or `2*30+5`. See [access and controls](docs/network-telegram.md).
+
+## 🤖 AI-generated code disclaimer
+
+I designed PinLink and tested it on my ESP32 and Android phone. I used OpenAI Codex to generate parts of the code, tests, and documentation.
