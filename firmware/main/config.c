@@ -9,11 +9,10 @@
 #define RECORD_HEADER 36
 #define RECORD_MAX (PL_CONFIG_BYTES + RECORD_HEADER)
 #define MAX_REVISION UINT64_C(9007199254740991)
-static uint8_t record[RECORD_MAX];
-static PlConfig staging;
+static void release_buffer(void *ptr) { free(*(void **)ptr); }
 static char *canonical;
 static int activeSlot = -1;
-static bool jsonAllocationFailed;
+static _Thread_local bool jsonAllocationFailed;
 PlVersion pl_version;
 
 static void *allocate_json(size_t bytes) {
@@ -504,6 +503,8 @@ static bool store(const char *data, const uint8_t epoch[16], uint64_t revision, 
     size_t length = strlen(data);
     uint32_t crc;
     if (length > PL_CONFIG_BYTES) return false;
+    uint8_t *record __attribute__((cleanup(release_buffer))) = malloc(length+RECORD_HEADER);
+    if (!record) return false;
     memcpy(record,"PL01",4);
     memset(record+4,0,4);
     memcpy(record+8,epoch,16);
@@ -521,7 +522,9 @@ static bool store(const char *data, const uint8_t epoch[16], uint64_t revision, 
 }
 
 static bool read_slot(nvs_handle_t nvs, int slot, uint8_t epoch[16], uint64_t *revision, char **data) {
-    size_t size = sizeof record;
+    size_t size = RECORD_MAX;
+    uint8_t *record __attribute__((cleanup(release_buffer))) = malloc(size);
+    if (!record) return false;
     if (nvs_get_blob(nvs,slot_name(slot),record,&size) != ESP_OK || size <= RECORD_HEADER ||
         memcmp(record,"PL01",4)) return false;
     uint32_t crc, length;
@@ -539,6 +542,8 @@ static bool read_slot(nvs_handle_t nvs, int slot, uint8_t epoch[16], uint64_t *r
 }
 
 bool pl_load_config(void) {
+    PlConfig *staging __attribute__((cleanup(release_buffer))) = malloc(sizeof *staging);
+    if (!staging) return false;
     nvs_handle_t nvs;
     uint8_t epoch[2][16];
     uint64_t revision[2] = {0};
@@ -552,24 +557,27 @@ bool pl_load_config(void) {
         int slot = latest ^ i;
         if (!data[slot]) continue;
         cJSON *root = pl_parse(data[slot],strlen(data[slot]));
-        bool valid = root && pl_config_json(root,&staging) == PL_OK;
+        bool valid = root && pl_config_json(root,staging) == PL_OK;
         cJSON_Delete(root);
-        if (valid && pl_install(&pl_core,&staging,true)) {
+        if (valid && pl_install(&pl_core,staging,true)) {
             set_version(data[slot],epoch[slot],revision[slot],slot);
             free(data[slot ^ 1]);
             return true;
         }
     }
     free(data[0]); free(data[1]);
+    free(staging); staging = NULL;
     return pl_reset_config();
 }
 
 PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expectedRevision) {
     if (!expectedEpoch || strcmp(expectedEpoch,pl_version.epoch) || expectedRevision != pl_version.revision)
         return PL_REVISION_CONFLICT;
-    PlError error = pl_config_json(config,&staging);
+    PlConfig *staging __attribute__((cleanup(release_buffer))) = malloc(sizeof *staging);
+    if (!staging) return PL_RESOURCE_EXHAUSTED;
+    PlError error = pl_config_json(config,staging);
     if (error != PL_OK) return error;
-    char *data = serialize(&staging);
+    char *data = serialize(staging);
     if (!data) return PL_RESOURCE_EXHAUSTED;
     if (strlen(data) > PL_CONFIG_BYTES || pl_version.revision == MAX_REVISION) {
         free(data);
@@ -578,11 +586,11 @@ PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expec
     if (!strcmp(data,canonical)) { free(data); return PL_OK; }
     uint8_t epoch[16];
     if (!pl_unhex(epoch,pl_version.epoch,16)) { free(data); return PL_STORAGE_ERROR; }
-    if (!pl_install(&pl_core,&staging,false)) error = PL_HARDWARE_ERROR;
+    if (!pl_install(&pl_core,staging,false)) error = PL_HARDWARE_ERROR;
     else if (!store(data,epoch,pl_version.revision+1,activeSlot^1)) {
         cJSON *previous = pl_parse(canonical,strlen(canonical));
-        if (!previous || pl_config_json(previous,&staging) != PL_OK ||
-            !pl_install(&pl_core,&staging,false)) pl_critical(&pl_core);
+        if (!previous || pl_config_json(previous,staging) != PL_OK ||
+            !pl_install(&pl_core,staging,false)) pl_critical(&pl_core);
         cJSON_Delete(previous);
         error = PL_STORAGE_ERROR;
     }
@@ -592,6 +600,8 @@ PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expec
 }
 
 bool pl_reset_config(void) {
+    PlConfig *staging __attribute__((cleanup(release_buffer))) = malloc(sizeof *staging);
+    if (!staging) return false;
     nvs_handle_t nvs;
     if (nvs_open("pinlink",NVS_READWRITE,&nvs) != ESP_OK) return false;
     for (int i = 0; i < 2; ++i) {
@@ -606,10 +616,10 @@ bool pl_reset_config(void) {
     if (!cleared) return false;
     uint8_t epoch[16];
     esp_fill_random(epoch,sizeof epoch);
-    memset(&staging,0,sizeof staging);
-    staging.reconnect = true;
-    char *data = serialize(&staging);
-    bool ok = data && pl_install(&pl_core,&staging,true) && store(data,epoch,0,0);
+    memset(staging,0,sizeof *staging);
+    staging->reconnect = true;
+    char *data = serialize(staging);
+    bool ok = data && pl_install(&pl_core,staging,true) && store(data,epoch,0,0);
     if (ok) set_version(data,epoch,0,0);
     else free(data);
     return ok;

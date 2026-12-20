@@ -18,7 +18,7 @@
       "type": "object", "required": ["v", "id", "op", "payload"],
       "properties": {
         "v": {"const": 1}, "id": {"$ref": "#/$defs/requestId"}, "mac": {"$ref": "#/$defs/tag"},
-        "op": {"enum": ["hello","authenticate","countdown","get_time_status","get_time_sources","test_rtc","write_rtc","sync_time","subscribe_time_status","ping","get_info","get_capabilities","get_config","apply_config","get_state","set_output","set_outputs","set_pwm","pulse","subscribe_inputs","unsubscribe_inputs","get_rule_status","subscribe_rule_events","get_rule_history","simulate_rule","manual_override","test_onboard_led","reset_bluetooth","factory_reset"]},
+        "op": {"enum": ["hello","authenticate","network","countdown","get_time_status","get_time_sources","test_rtc","write_rtc","sync_time","subscribe_time_status","ping","get_info","get_capabilities","get_config","apply_config","get_state","set_output","set_outputs","set_pwm","pulse","subscribe_inputs","unsubscribe_inputs","get_rule_status","subscribe_rule_events","get_rule_history","simulate_rule","manual_override","test_onboard_led","reset_bluetooth","factory_reset"]},
         "payload": {"type": "object"}
       },
       "allOf": [

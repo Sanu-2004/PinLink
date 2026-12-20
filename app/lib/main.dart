@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'automation_page.dart';
+import 'network_page.dart';
 import 'controller.dart';
 import 'controls_page.dart';
 import 'pins_page.dart';
@@ -345,6 +346,10 @@ class SettingsPage extends StatelessWidget {
     final selected = c.editable;
     return PageBody(
       children: [
+        const ListTile(
+          title: Text('PinLink'),
+          subtitle: Text('App version 2.0.1 (4)'),
+        ),
         const Section('Appearance'),
         Card(
           child: Padding(
@@ -403,6 +408,18 @@ class SettingsPage extends StatelessWidget {
                   }),
           ),
         ],
+        if (c.manifest?.raw['networkVersion'] == 1)
+          ListTile(
+            leading: const Icon(Icons.wifi),
+            title: const Text('Network'),
+            subtitle: const Text('Wi-Fi and automatic network time'),
+            onTap: c.ready
+                ? () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => NetworkPage(c)),
+                  )
+                : null,
+          ),
         const Section('Controller'),
         if (c.deviceId == null)
           const Notice('Select a remembered controller or connect to one.'),
@@ -732,6 +749,8 @@ class ClockSettings extends StatelessWidget {
               if (!valid) 'Calendar actions paused',
               if (clock?['ageMs'] != null)
                 "Last sync ${(clock!['ageMs'] as int) ~/ 1000}s ago - estimated +/-${clock['uncertaintyMs']} ms",
+              if (clock?['networkConflict'] == true)
+                'SNTP disagrees with the current time. Verify with the phone.',
               if (c.timeProblem != null) c.timeProblem!,
             ].join('\n'),
           ),

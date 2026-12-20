@@ -1,4 +1,4 @@
-package dev.pinlink.pinlink
+package dev.pinlink.phaseonecheck
 
 import android.app.Notification
 import android.app.NotificationChannel

@@ -11,7 +11,7 @@ STATUS = re.compile(
 )
 SNAPSHOT = re.compile(rb"TEST snapshot revision=(\d+) hash=([a-f0-9]{64})")
 ADVERTISING = re.compile(rb"PinLink-[a-fA-F0-9]{4} PAIRING_ADVERTISING")
-PACKAGE = "dev.pinlink.pinlink"
+PACKAGE = "dev.pinlink.phaseonecheck"
 
 
 def wait_for(port, command, pattern, predicate, seconds=12):

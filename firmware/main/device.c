@@ -1,4 +1,5 @@
 #include "device.h"
+#include "network.h"
 #include "clock_state.h"
 #include "rtc_codec.h"
 #include "driver/i2c.h"
@@ -9,7 +10,6 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/touch_pad.h"
-#include "driver/uart.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -48,7 +48,7 @@ static bool challenge, authenticated, inputEvents, ruleEvents;
 static char nonceClient[65], nonceServer[65];
 static uint64_t transferArmed, timeProbe;
 static PlClock wall;
-static bool clockEvents, rtcSource, rtcHealthy;
+static bool clockEvents, rtcSource, rtcHealthy, networkSource, networkConflict;
 static uint64_t rtcAt, rtcSample, rtcNext;
 static const char *const zones[] = {"UTC0","IST-5:30","EST5EDT,M3.2.0,M11.1.0",
     "GMT0BST,M3.5.0/1,M10.5.0/2","PST8PDT,M3.2.0,M11.1.0"};
@@ -326,6 +326,7 @@ static cJSON *caps_json(void) {
     }
     cJSON_AddNumberToObject(out,"rtcVersion",1);
     cJSON_AddNumberToObject(out,"clockVersion",1);
+    cJSON_AddNumberToObject(out,"networkVersion",1);
     cJSON_AddNumberToObject(out,"scheduleVersion",1);
     cJSON_AddNumberToObject(out,"countdownVersion",1);
     cJSON *drivers = cJSON_AddObjectToObject(out,"drivers");
@@ -423,7 +424,22 @@ static void rtc_fallback(uint64_t now) {
     if (pl_clock_offer(&wall,now,rtcSample,1500,false)) {
         struct timeval tv={.tv_sec=rtcSample/1000};
         wall.failed=settimeofday(&tv,NULL)!=0;
-        rtcSource=true;
+        rtcSource=true; networkSource=false;
+    }
+}
+
+static void network_time(uint64_t now) {
+    uint64_t utc=pl_network_sample();
+    if (!utc || wall.discrepancy || utc<1704067200000ULL || utc>=4102444800000ULL) return;
+    if (wall.utc) {
+        uint64_t expected=wall.utc+now-wall.at;
+        networkConflict=utc>expected+300000 || expected>utc+300000;
+        if (networkConflict || (!networkSource && now-wall.at<3600000)) return;
+    }
+    if (pl_clock_offer(&wall,now,utc,1500,false)) {
+        struct timeval tv={.tv_sec=utc/1000,.tv_usec=(utc%1000)*1000};
+        wall.failed=settimeofday(&tv,NULL)!=0;
+        networkSource=true; rtcSource=false;
     }
 }
 
@@ -479,16 +495,17 @@ static cJSON *time_status(uint64_t now) {
     struct tm local;
     bool valid = local_clock(now,&local);
     uint64_t age = now - wall.at;
-    bool fresh = (authenticated || rtcSource) && age < 60000;
+    bool fresh = (networkSource ? pl_network_online() : (authenticated || rtcSource)) && age < 60000;
     cJSON *out = cJSON_CreateObject();
     cJSON_AddBoolToObject(out,"valid",valid);
     cJSON_AddStringToObject(out,"state",wall.failed || wall.discrepancy ? "ERROR" :
         !wall.utc ? "UNSYNCHRONIZED" : !valid ? "STALE" : fresh ? "SYNCHRONIZED" : "HOLDOVER");
-    cJSON_AddStringToObject(out,"source",!wall.utc ? "None" : fresh ? (rtcSource ? "RTC" : "BLE") : "Internal");
+    cJSON_AddStringToObject(out,"source",!wall.utc ? "None" : fresh ? (networkSource ? "SNTP" : rtcSource ? "RTC" : "BLE") : "Internal");
     if (pl_core.config.rtc) {
         cJSON_AddStringToObject(out,"rtc",!rtcAt ? "Untested" : rtcHealthy ? "Read OK" : "Invalid or unreachable");
         if (rtcHealthy) cJSON_AddNumberToObject(out,"rtcSampleMs",rtcSample);
     }
+    cJSON_AddBoolToObject(out,"networkConflict",networkConflict);
     cJSON_AddBoolToObject(out,"discrepancy",wall.discrepancy);
     cJSON_AddNumberToObject(out,"zone",pl_core.config.zone);
     if (wall.utc) {
@@ -519,7 +536,7 @@ static const char *sync_phone(const cJSON *payload, uint64_t now) {
     timeProbe = 0;
     if (!pl_clock_offer(&wall,now,utc,uncertainty,confirm))
         return wall.discrepancy ? NULL : "BUSY";
-    rtcSource=false;
+    rtcSource=false; networkSource=false; networkConflict=false;
     struct timeval tv = {.tv_sec=utc/1000,.tv_usec=(utc%1000)*1000};
     wall.failed = settimeofday(&tv,NULL) != 0;
     return wall.failed ? "HARDWARE_ERROR" : NULL;
@@ -772,6 +789,7 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
     if (!strcmp(op,"hello") || !strcmp(op,"authenticate"))
         return authenticated ? "BUSY" : authorise(op,payload,result,now);
     if (!authenticated) return "UNAUTHORIZED";
+    if (!strcmp(op,"network")) return pl_network_command(payload,result);
     if (!strcmp(op,"countdown")) {
         static const char *const policies[]={"restart","extend","ignore","pause","resume","cancel"};
         const char *policy=pl_string(payload,"policy");
@@ -807,6 +825,7 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
         *result = cJSON_CreateObject();
         cJSON_AddBoolToObject(*result,"ble",true);
         cJSON_AddBoolToObject(*result,"internal",true);
+        cJSON_AddBoolToObject(*result,"sntp",true);
         cJSON_AddBoolToObject(*result,"rtc",pl_core.config.rtc!=0);
         return NULL;
     }
@@ -940,6 +959,10 @@ static void response(PlMessage *request, uint64_t now,uint64_t *ledUntil,uint64_
     else if (!pl_int(root,"id",1,65535,0,&id) || id != request->id ||
              !op || !cJSON_IsObject(payload)) error = "INVALID_PAYLOAD";
     else error = command(op,payload,&result,now,ledUntil,resetAt);
+    const char *sensitive=pl_string(payload,"password");
+    if (sensitive) explicit_bzero((char*)sensitive,strlen(sensitive));
+    sensitive=pl_string(payload,"token");
+    if (sensitive) explicit_bzero((char*)sensitive,strlen(sensitive));
     cJSON_Delete(root);
     cJSON *reply = cJSON_CreateObject();
     cJSON_AddNumberToObject(reply,"v",1);
@@ -1000,6 +1023,7 @@ static void reset_device(uint8_t kind) {
     ESP_LOGW(tag,"Reset confirmed. Applying safe states.");
     pl_critical(&pl_core);
     if (!resetPending) ESP_ERROR_CHECK(mark_reset(kind) ? ESP_OK : ESP_FAIL);
+    ESP_ERROR_CHECK(pl_network_clear()?ESP_OK:ESP_FAIL);
     pl_ble_disconnect(pl_ble_session());
     ESP_ERROR_CHECK(pl_ble_clear_bonds() ? ESP_OK : ESP_FAIL);
     const char *keys[] = {"owner","key","id","radio"};
@@ -1062,44 +1086,6 @@ static void touch_tick(uint64_t now) {
     else if (duration >= 1000) pl_ble_window(true);
 }
 
-static void serial_tick(uint64_t now) {
-    static uint64_t nextHealth;
-    static bool requested;
-    static char line[80];
-    static unsigned used;
-    static bool overflow;
-    uint8_t chunk[24];
-    int count = uart_read_bytes(UART_NUM_0,chunk,sizeof chunk,0);
-    for (int i = 0; i < count; ++i) {
-        char c = chunk[i];
-        if (c == '\n' || c == '\r') {
-            if (!overflow && used) {
-                line[used] = 0;
-                if (!strcmp(line,"STATUS")) ESP_LOGI(tag,"%s %s",pl_device_name,pl_ble_state());
-                // At most one bounded, non-enrollment window per boot.
-                if (!strcmp(line,"OWNER RECONNECT") && !requested && owned &&
-                    pl_core.config.reconnect && !authenticated && !resetPending &&
-                    !strcmp(pl_ble_state(),"IDLE")) {
-                    requested=true;
-                    pl_ble_rule_action(BLE_RECONNECT);
-                }
-                if (!strcmp(line,"HEALTH") && now>=nextHealth) {
-                    nextHealth=now+1000;
-                    ESP_LOGI(tag,"HEALTH gpio=%d calibrated=%d touchOK=%d heap=%u largest=%u mainMin=%u sensorMin=%u",
-                        PL_TOUCH_GPIO,electrode.count==80,electrode.last && now-electrode.last<100,
-                        (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-                        (unsigned)uxTaskGetStackHighWaterMark(NULL),
-                        (unsigned)uxTaskGetStackHighWaterMark(sensorTask));
-                }
-            }
-            explicit_bzero(line,sizeof line);
-            overflow = false; used = 0;
-        } else if (used < sizeof line-1) line[used++] = c;
-        else overflow = true;
-    }
-}
-
 void app_main(void) {
     pl_json_init();
     ESP_ERROR_CHECK(nvs_flash_init());
@@ -1108,13 +1094,13 @@ void app_main(void) {
     bootloader_random_disable();
     ESP_ERROR_CHECK(identityReady ? ESP_OK : ESP_FAIL);
     init_gpio();
-    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0,512,0,0,NULL,0));
     init_touch();
     pl_requests = xQueueCreate(2,sizeof(PlMessage));
     ESP_ERROR_CHECK(pl_requests && pl_ble_init() ? ESP_OK : ESP_FAIL);
     if (resetPending) reset_device(resetPending);
     ESP_ERROR_CHECK(sensor_init() ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(pl_load_config() ? ESP_OK : ESP_FAIL);
+    pl_network_start();
     pl_ble_policy(pl_core.config.reconnect);
     uint8_t pairNext = 0;
     if (nvs_get_u8(identity,"pair_next",&pairNext) == ESP_OK && pairNext) {
@@ -1128,6 +1114,7 @@ void app_main(void) {
         if (resetAt && now >= resetAt) reset_device(RESET_FACTORY);
         process_connection(now);
         if (now >= nextTick) {
+            network_time(now);
             rtc_fallback(now);
             sensor_tick(now);
             calendar_tick(now);
@@ -1144,10 +1131,10 @@ void app_main(void) {
             ledUntil = 0;
         }
         touch_tick(now);
-        serial_tick(now);
         PlMessage message;
         if (xQueueReceive(pl_requests,&message,0) == pdTRUE) {
             response(&message,now,&ledUntil,&resetAt);
+            if (message.json) explicit_bzero(message.json,strlen(message.json));
             free(message.json);
         }
         if (authenticated && now >= heartbeat) {

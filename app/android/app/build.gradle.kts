@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.pinlink.pinlink"
+    namespace = "dev.pinlink.phaseonecheck"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -20,7 +20,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.pinlink.pinlink"
+        applicationId = "dev.pinlink.phaseonecheck"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

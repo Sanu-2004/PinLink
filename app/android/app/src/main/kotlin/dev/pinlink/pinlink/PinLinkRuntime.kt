@@ -1,4 +1,4 @@
-package dev.pinlink.pinlink
+package dev.pinlink.phaseonecheck
 
 import android.Manifest
 import android.content.Context

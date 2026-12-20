@@ -1,4 +1,4 @@
-package dev.pinlink.pinlink
+package dev.pinlink.phaseonecheck
 
 import android.content.Context
 import io.flutter.embedding.android.FlutterActivity

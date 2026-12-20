@@ -6,7 +6,7 @@ For the current pairing and reset steps, see [Pair without USB](pairing-without-
 ## Background reconnect test
 
 1. Install PinLink, pair the board, and turn on **Settings → Background
-   reconnect**. Run `adb shell dumpsys activity services dev.pinlink.pinlink`
+   reconnect**. Run `adb shell dumpsys activity services dev.pinlink.phaseonecheck`
    and check that the PinLink connection service is in the foreground.
 2. Use the isolated serial fixture below. With the ESP32 idle, send
    `adb shell input keyevent KEYCODE_SLEEP` and check

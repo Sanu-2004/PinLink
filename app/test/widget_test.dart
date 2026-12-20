@@ -8,8 +8,20 @@ import 'package:pinlink/main.dart';
 import 'package:pinlink/model.dart';
 import 'support/simulated.dart';
 import 'package:pinlink/sensors.dart';
+import 'package:pinlink/network_page.dart';
 
 void main() {
+  testWidgets('network onboarding requires a live authenticated device', (
+    tester,
+  ) async {
+    final board = SimulatedBoard();
+    final controller = Controller(board, MemoryStore());
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(home: NetworkPage(controller)));
+    expect(find.textContaining('Reconnect to this controller'), findsOneWidget);
+    expect(find.text('Save and test connection'), findsNothing);
+    expect(board.ops, isEmpty);
+  });
   testWidgets(
     'added THEN and ELSE actions rebuild operation-specific fields independently',
     (tester) async {
