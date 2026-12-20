@@ -1,5 +1,7 @@
 # PinLink
 
+**[Start here: build a home project with PinLink](docs/home-guide.md)** · [App glossary](docs/home-guide.md#11-glossary) · [Six worked examples](docs/home-guide.md#8-recipes)
+
 PinLink connects an Android phone to an original ESP32 DevKit V1 / WROOM-32 over BLE.
 The ESP32 owns the GPIO configuration and runs committed automation rules on its
 own. The phone saves device layouts and configuration drafts locally.
@@ -19,6 +21,12 @@ local automation. The Android app includes Devices, Controls, Pins, Automation
 and Settings. Open the GPIO27 touch window to pair directly with Android over
 Bluetooth. The board remembers its bonded owner.
 An iOS host project is included.
+
+## How PinLink was built
+
+[Sanu-2004](https://github.com/Sanu-2004) created and leads PinLink. The project grew from their ideas for everyday home automation, their hardware setup and hands-on testing. They defined how the controller should behave, chose which features to build and used real-world feedback to guide each release.
+
+OpenAI Codex assisted with software design, firmware and Flutter implementation, debugging, automated testing and documentation. The [project log](PROGRESS.md) records what was tested and which hardware checks remain open.
 
 ### Duration entry in PinLink 2.0.2
 

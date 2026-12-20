@@ -59,6 +59,18 @@ Add Automation navigation page, list with enabled state, priority, last executio
 ### Acceptance and tests
 Host tests with fake monotonic clock and GPIO: digital transitions, analog crossings, hysteresis/noise, AND/OR, sustained duration, cooldown, delay cancellation, else actions, pulse generation tokens, conflicting priorities, manual override expiry, stale sensors, queue limits, malformed rules, invalid pin dependencies, atomic commit failure, reboot and disconnect policies. Flutter tests for builder, validation, rule CRUD, conflict handling, ownership and history. Integration tests for dropped ACK, reconnect, rule revision conflict, offline autonomous operation and disabled-rule cancellation. Physical tests: switch on GPIO19 drives LED GPIO23 without phone; safe analog source on GPIO34 triggers threshold rule; hysteresis prevents chatter; power cycle restores rules with safe startup; disconnect behavior matches configured policy. Record evidence, not assumptions. M4A follows M4 and precedes M5/M6; do not mark project complete until automation acceptance passes.
 
+## Mandatory PinLink 2.0 upgrade
+
+Follow PINLINK_V2.md as the master implementation contract and Phase 1 specification.
+
+PINLINK_V2_PHASE2.md defines the Phase 2 networking and Telegram extension. Do not begin Phase 2 until the user explicitly authorizes it.
+
+Merge PINLINK_V2_PROGRESS.md into the existing PROGRESS.md while preserving all historical evidence.
+
+The new specifications supersede conflicting requirements from earlier upgrade plans. MQTT brokers, custom hosted gateways, public port forwarding and mandatory VPN integration are no longer part of the project.
+
+Preserve existing working functionality, hardware safety, configuration compatibility and security. Implement and test each phase independently.
+
 ## Project-wide development and device testing
 - Prefer hands-free tests over serial and ADB. Use isolated diagnostic builds for fixture-only behavior. Preserve owner data and configuration, never bypass authentication, and keep physical touch enrollment in production. Exclude test commands and diagnostic access from release builds.
 - Maintain one user-facing PinLink app with in-app version information. Temporary test packages must stay separate from the release. Verify signing compatibility, data migration and rollback before replacing installed software.

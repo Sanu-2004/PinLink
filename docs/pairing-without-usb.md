@@ -53,13 +53,15 @@ shown. The controller can replace the saved Bluetooth bond for its owner during
 this touch window. Your saved pins and rules sync when the connection is verified.
 
 If Android has changed its Bluetooth identity, use the six-second hold below
-to pair it again. This also preserves the board's pins and rules.
+to pair it again. This preserves the board's pins and rules but clears saved
+Wi-Fi credentials and Telegram access. Try ordinary reconnect first.
 
 ## Give the board to a different phone
 
 Hold the electrode for **at least six seconds** and release it. The ESP32
 restarts, clears its Bluetooth owner and bond records, and opens a fresh
-pairing window. Its existing pins and rules remain saved. Follow the pairing
+pairing window. Its existing pins and rules remain saved. Set up Wi-Fi and
+Telegram again if needed. Follow the pairing
 steps above with the new phone or the previous phone.
 
 ## Erase the board settings

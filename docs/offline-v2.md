@@ -110,7 +110,7 @@ The board accepts 2024 through 2099. A phone can supply incorrect time.
 The uncertainty display includes a transport estimate and a 200 ppm drift
 allowance, not measured oscillator accuracy. Holdover defaults to 24 hours
 and can be configured from 1 to 72 hours. Without a healthy configured RTC
-a restart requires a new owner sync. Relative timers do not require UTC.
+a restart requires a new phone sync or successful network time sync. Relative timers do not require UTC.
 To set an RTC, apply its bus assignment, sync from the phone, then write
 UTC within a minute and test the readback. The firmware checks 24-hour
 BCD dates and oscillator flags. It cannot know battery capacity. An invalid
