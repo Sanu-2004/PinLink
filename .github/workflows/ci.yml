@@ -34,6 +34,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            app/android/**/*.gradle.kts
+            app/android/gradle/wrapper/gradle-wrapper.properties
+            app/pubspec.lock
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.38.10'
@@ -52,15 +57,17 @@ jobs:
           name: pinlink-android
           path: app/build/app/outputs/flutter-apk/app-debug.apk
 
-      - name: Test Android repositories and simulated BLE on API 36
-        timeout-minutes: 25
+      - name: Install API 36 emulator image
+        timeout-minutes: 6
         run: |
           set -eu
-          sdkmanager "emulator" "system-images;android-36;google_apis;x86_64"
-          echo no | avdmanager create avd -n PinLinkCI -k "system-images;android-36;google_apis;x86_64"
+          image="system-images;android-36;google_apis;x86_64"
+          sdkmanager "emulator" "$image"
+          echo no | avdmanager create avd -n PinLinkCI -k "$image"
+          df -h "$HOME"
           sudo chown "$(id -un)" /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -avd PinLinkCI -port 5568 -no-window -no-snapshot -no-audio -gpu swiftshader_indirect &
-          trap 'adb -s emulator-5568 emu kill || true' EXIT
-          adb -s emulator-5568 wait-for-device
-          until [ "$(adb -s emulator-5568 shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
-          flutter test integration_test -d emulator-5568 --no-pub
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+
+      - name: Boot API 36 and run Android integration tests
+        timeout-minutes: 14
+        run: bash ../scripts/android-ci.sh
