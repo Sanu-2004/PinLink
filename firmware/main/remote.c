@@ -136,6 +136,29 @@ void remote_changed(void) {
     r->policy.ruleReads=0;r->policy.alerts=false;
     if (!save(&r->policy)) {r->policy.enabled=false;r->status="Storage error";}
 }
+void remote_reconnect_changed(uint64_t previousRevision) {
+    if (!r) return;
+    if (strcmp(r->policy.epoch,pl_version.epoch) || r->policy.config != previousRevision ||
+        pl_version.revision != previousRevision+1) {
+        remote_changed();
+        return;
+    }
+    Policy *next=malloc(sizeof *next);
+    if (!next) { remote_changed(); return; }
+    *next=r->policy;
+    next->config=pl_version.revision;
+    next->revision++;
+    if (!next->revision || next->revision>=INT32_MAX || !storage(next,NULL)) {
+        free(next);
+        remote_changed();
+        return;
+    }
+    r->policy=*next;
+    free(next);
+    // Endpoint permissions are unchanged. Invalidate old menu handles.
+    r->nhandles=0;
+    end_pair();
+}
 static bool allocate(void) {
     if (r) return true;
     r=calloc(1,sizeof *r);

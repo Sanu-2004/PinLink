@@ -1,5 +1,25 @@
 # Pair PinLink over Bluetooth without a computer
 
+## Reconnect and onboard LED
+
+With **Settings → Reconnect advertising** enabled, an owned controller opens
+25-second reconnect windows every minute after boot or an expired window.
+These windows do not permit new enrollment or bond replacement. A deliberate
+automation Bluetooth disconnect suppresses these windows until a reconnect
+action or physical touch. Touch-only mode remains available.
+Changing only reconnect advertising preserves running GPIO and rule state.
+Remote permissions remain bound to the unchanged endpoints when their
+revision can be saved. If that save fails or power is lost between commits,
+remote permissions fail closed and must be reviewed again in the app.
+
+The onboard GPIO2 LED uses short patterns after boot. A short flash every two
+seconds means idle. Regular fast blinking means advertising. Two short flashes
+mean connecting or authenticating. Steady light means authenticated. Three
+short flashes mean a firmware fault. The authenticated onboard LED test briefly
+overrides the pattern. Boards without a GPIO2 LED will show no light.
+GPIO2 is a boot-strapping pin. Its LED polarity can be set at build time with
+`PL_ONBOARD_LED_ACTIVE_LEVEL` (1 active high, 0 active low, -1 disabled).
+
 You need an Android phone with PinLink installed, a powered ESP32 running the
 current PinLink firmware, and its GPIO27 touch electrode. Use a charger or
 power bank for the board. Bluetooth pairing now works directly on a fresh board

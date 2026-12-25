@@ -45,6 +45,9 @@ static portMUX_TYPE peerLock = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t peerAddress[7], ownerAddress[7];
 static bool peerKnown, peerEnrollment, ownerKnown;
 static bool ruleClosing, ruleReopen;
+// Accessed only on the NimBLE host queue.
+static bool reconnectSuppressed;
+static uint64_t nextReconnect;
 
 void ble_store_config_init(void);
 static int gap_event(struct ble_gap_event *event, void *arg);
@@ -185,6 +188,7 @@ static void advertise(bool open, uint64_t deadline) {
 }
 
 static void rule_reconnect(uint64_t now) {
+    reconnectSuppressed = false;
     portENTER_CRITICAL(&peerLock);
     const bool owned = ownerKnown;
     portEXIT_CRITICAL(&peerLock);
@@ -194,6 +198,7 @@ static void rule_reconnect(uint64_t now) {
 }
 
 static void rule_disconnect(void) {
+    reconnectSuppressed = true;
     expire = 0;
     enrollment = false;
     ruleReopen = false;
@@ -356,7 +361,21 @@ static void poll_ble(struct ble_npl_event *event) {
     case BLE_RECONNECT: rule_reconnect(now); break;
     case BLE_DISCONNECT: rule_disconnect(); break;
     }
-    if (atomic_exchange(&touchRequest,false) && connection == BLE_HS_CONN_HANDLE_NONE) advertise(true,0);
+    if (atomic_exchange(&touchRequest,false) && connection == BLE_HS_CONN_HANDLE_NONE) {
+        reconnectSuppressed = false;
+        advertise(true,0);
+    }
+    portENTER_CRITICAL(&peerLock);
+    const bool hasOwner = ownerKnown;
+    portEXIT_CRITICAL(&peerLock);
+    // A reboot or expired reconnect window must not strand the saved phone.
+    // These windows never permit enrollment or bond replacement.
+    if (hasOwner && atomic_load(&automatic) && !reconnectSuppressed &&
+        connection == BLE_HS_CONN_HANDLE_NONE && !advertising &&
+        now >= nextReconnect && now >= expire) {
+        advertise(false,0);
+        nextReconnect = now + 60000;
+    }
     const uint32_t current = pl_ble_session(), ready = atomic_exchange(&readyRequest,0);
     if (current && ready == current) atomic_store(&lifecycle,READY);
     const uint32_t terminate = atomic_exchange(&terminateRequest,0);

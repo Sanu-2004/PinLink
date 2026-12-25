@@ -21,7 +21,8 @@ bool pl_rule_json(const cJSON *json, PlRule *rule);
 PlError pl_config_json(const cJSON *json, PlConfig *config);
 cJSON *pl_config_to_json(const PlConfig *config);
 cJSON *pl_snapshot(void);
-PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expectedRevision);
+PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expectedRevision,
+                  bool *reconnectOnly);
 bool pl_load_config(void);
 bool pl_reset_config(void);
 #endif

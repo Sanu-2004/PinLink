@@ -575,7 +575,9 @@ bool pl_load_config(void) {
     return pl_reset_config();
 }
 
-PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expectedRevision) {
+PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expectedRevision,
+                  bool *reconnectOnly) {
+    if (reconnectOnly) *reconnectOnly = false;
     if (!expectedEpoch || strcmp(expectedEpoch,pl_version.epoch) || expectedRevision != pl_version.revision)
         return PL_REVISION_CONFLICT;
     PlConfig *staging __attribute__((cleanup(release_buffer))) = malloc(sizeof *staging);
@@ -589,18 +591,33 @@ PlError pl_commit(const cJSON *config, const char *expectedEpoch, uint64_t expec
         return PL_RESOURCE_EXHAUSTED;
     }
     if (!strcmp(data,canonical)) { free(data); return PL_OK; }
+    // A connection-policy change does not alter pins, rules or permissions.
+    // Compare canonical configurations before avoiding a hardware reinstall.
+    bool policyOnly = false;
+    if (staging->reconnect != pl_core.config.reconnect) {
+        bool next = staging->reconnect;
+        staging->reconnect = pl_core.config.reconnect;
+        char *previous = serialize(staging);
+        policyOnly = previous && !strcmp(previous,canonical);
+        free(previous);
+        staging->reconnect = next;
+    }
     uint8_t epoch[16];
     if (!pl_unhex(epoch,pl_version.epoch,16)) { free(data); return PL_STORAGE_ERROR; }
-    if (!pl_install(&pl_core,staging,false)) error = PL_HARDWARE_ERROR;
+    if (!policyOnly && !pl_install(&pl_core,staging,false)) error = PL_HARDWARE_ERROR;
     else if (!store(data,epoch,pl_version.revision+1,activeSlot^1)) {
-        cJSON *previous = pl_parse(canonical,strlen(canonical));
-        if (!previous || pl_config_json(previous,staging) != PL_OK ||
-            !pl_install(&pl_core,staging,false)) pl_critical(&pl_core);
-        cJSON_Delete(previous);
+        if (!policyOnly) {
+            cJSON *previous = pl_parse(canonical,strlen(canonical));
+            if (!previous || pl_config_json(previous,staging) != PL_OK ||
+                !pl_install(&pl_core,staging,false)) pl_critical(&pl_core);
+            cJSON_Delete(previous);
+        }
         error = PL_STORAGE_ERROR;
     }
     if (error != PL_OK) { free(data); return error; }
     set_version(data,epoch,pl_version.revision+1,activeSlot^1);
+    if (policyOnly) pl_core.config.reconnect = staging->reconnect;
+    if (reconnectOnly) *reconnectOnly = policyOnly;
     return PL_OK;
 }
 

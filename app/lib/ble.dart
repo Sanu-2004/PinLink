@@ -127,18 +127,44 @@ class ReactiveTransport implements BleTransport {
     bool waitForAdvertisement = false,
     Future<void>? cancelled,
   }) async {
-    final autoConnect = Platform.isAndroid && waitForAdvertisement;
+    final waitForScan = Platform.isAndroid && waitForAdvertisement;
     Future<void> wait(Future<void> work) => cancelled == null
         ? work
         : Future.any<void>([
             work,
             cancelled.then((_) => throw StateError('Connection cancelled.')),
           ]);
-    await wait(_prepare(requestPermissions: !autoConnect));
+    await wait(_prepare(requestPermissions: !waitForScan));
+    if (waitForScan) {
+      final scan = StreamIterator<Candidate>(this.scan());
+      try {
+        final found = () async {
+          while (await scan.moveNext()) {
+            if (scan.current.id == id) return;
+          }
+          throw StateError(
+            'Bluetooth scan ended before the controller appeared.',
+          );
+        }();
+        await wait(
+          found.timeout(
+            const Duration(seconds: 70),
+            onTimeout: () => throw TimeoutException(
+              'Controller not advertising. Check power and reconnect '
+              'advertising, or touch the board to open a window.',
+            ),
+          ),
+        );
+      } finally {
+        await scan.cancel();
+      }
+      // Android needs the scan to stop before initiating the GATT connection.
+      await wait(Future<void>.delayed(const Duration(milliseconds: 250)));
+    }
     for (var attempt = 0; ; attempt++) {
       final link = _ReactiveLink(_ble, id);
       try {
-        await wait(link.open(autoConnect: autoConnect));
+        await wait(link.open(autoConnect: false));
         return link;
       } on _UnexpectedGattLayout catch (layoutError) {
         try {
@@ -266,7 +292,13 @@ class _ReactiveLink implements WireLink {
           },
         );
     if (autoConnect) {
-      await _established.future;
+      await _established.future.timeout(
+        const Duration(seconds: 75),
+        onTimeout: () => throw TimeoutException(
+          'The saved controller is not advertising. Check power and '
+          'reconnect advertising, or touch the board to open a window.',
+        ),
+      );
     } else {
       await _established.future.timeout(const Duration(seconds: 16));
     }

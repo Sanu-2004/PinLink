@@ -376,3 +376,13 @@ c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-
 ### Installation quick start
 
 - README covers CI debug downloads, collecting a locally signed APK and ESP32 files, fresh installs, application-only updates and pairing. Removed an obsolete serial STATUS instruction from docs/build-test-release.md. Parsed all four PowerShell blocks and verified all four existing 2.0.2 binaries against SHA256SUMS.txt. No new build or device flash.
+
+## BLE reconnect and onboard status
+
+- [x] Investigated the failed Android connection with ADB and COM3. The board had no stored BLE owner and reconnect advertising was disabled. After explicit authorization, used one temporary enrollment window for the phone, then restored production. A subsequent temporary owner-only reconnect image allowed the authenticated app to enable reconnect advertising. No new enrollment was allowed in that image.
+- [x] Production reconnect windows repeat only for an owned board with reconnect advertising enabled. Android scans for a fresh advertisement before connecting to a saved controller. Deliberate automation disconnects still suppress advertising. GPIO2 now reports idle, advertising, authenticating, ready and fault states after boot.
+- [x] Reconnect-only configuration changes avoid reinstalling GPIO and rules. Remote permissions are rebound only for the unchanged endpoint configuration. A failed or interrupted permission save fails closed. Other configuration changes retain the existing permission invalidation behavior.
+- [x] Flutter analysis, 41 Flutter tests and release APK build passed. The locally signed APK installed in place with ADB, using the installed certificate. Zig host checks passed with simulated GPIO and NVS. PlatformIO production build passed with 103,020 / 327,680 bytes static RAM and 1,338,750 / 2,097,152 bytes flash. Legacy touch API deprecation warning remains.
+- [x] Flashed only the application partition and verified the esptool hash. The final clean rebuild matched the flashed production image by SHA-256. ADB showed verified and synchronized after the production flash. In a subsequent serial reboot test, one cycle showed offline followed by verified UI without a tap in 5.5 seconds. The other cycle did not observe offline and is inconclusive.
+- [x] Local artifacts are in `artifacts/phase2-2.0.2-reconnect-led/` with checksums. The APK uses the existing local development signing key.
+- [ ] GPIO2 LED polarity and visible patterns were not visually verified. Telegram permission continuity and loaded output behavior were not physically verified in this session. Review remote permissions in the app if storage failed during the reconnect setting change.

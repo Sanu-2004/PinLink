@@ -308,7 +308,9 @@ class Controller extends ChangeNotifier {
       _autoId = _autoPlatform = null;
       _attempt = 0;
     }
-    final wait = automatic && _background.running;
+    final wait =
+        advertised == null &&
+        ((automatic && _background.running) || expectedId != null);
     stage = wait ? LinkStage.waiting : LinkStage.connecting;
     error = null;
     notifyListeners();
@@ -316,6 +318,8 @@ class Controller extends ChangeNotifier {
       await _closeLink();
       if (token != _connectionToken || _ended) return;
       await stopScan(clear: true);
+      if (token != _connectionToken || _ended) return;
+      if (!automatic) await transport.prepare();
       if (token != _connectionToken || _ended) return;
       final link = await transport.connect(
         address,

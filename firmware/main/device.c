@@ -78,6 +78,44 @@ static void release_onboard_led(void) {
     (void)gpio_set_pull_mode(onboardLed,GPIO_FLOATING);
 }
 
+// GPIO2 is reserved for the onboard LED. Configure it only after boot.
+// The authenticated two-second LED test temporarily takes precedence.
+static void onboard_status_tick(uint64_t now, bool testing) {
+    static bool configured;
+    static int previous = -1;
+    if (!has_onboard_led() || testing) {
+        configured = false;
+        previous = -1;
+        return;
+    }
+    const char *state = pl_ble_state();
+    unsigned phase = (unsigned)(now % 2000);
+    bool lit;
+    if (pl_core.critical || !strcmp(state,"ERROR")) {
+        // Three short flashes every two seconds.
+        lit = phase < 100 || (phase >= 200 && phase < 300) ||
+              (phase >= 400 && phase < 500);
+    } else if (authenticated) {
+        lit = true;
+    } else if (!strcmp(state,"PAIRING_ADVERTISING")) {
+        lit = (now % 600) < 300;
+    } else if (!strcmp(state,"CONNECTING") || !strcmp(state,"AUTHENTICATING")) {
+        lit = phase < 100 || (phase >= 200 && phase < 300);
+    } else {
+        lit = phase < 80;
+    }
+    int level = lit ? PL_ONBOARD_LED_ACTIVE_LEVEL : 1-PL_ONBOARD_LED_ACTIVE_LEVEL;
+    if (!configured) {
+        if (gpio_set_pull_mode(onboardLed,GPIO_FLOATING) != ESP_OK ||
+            gpio_set_level(onboardLed,level) != ESP_OK ||
+            gpio_set_direction(onboardLed,GPIO_MODE_OUTPUT) != ESP_OK) return;
+        configured = true;
+        previous = level;
+    } else if (previous != level && gpio_set_level(onboardLed,level) == ESP_OK) {
+        previous = level;
+    }
+}
+
 static const char *test_onboard_led(const cJSON *payload,cJSON **result,uint64_t now,
                                     uint64_t *until) {
     if (!has_onboard_led()) return "INVALID_MODE";
@@ -895,10 +933,17 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
                 }
         }
         if (sampling) { quietUntil=now+250; return "BUSY"; }
-        PlError error = pl_commit(pl_field(payload,"config"),epoch,expected);
+        bool reconnectOnly = false;
+        uint64_t previousRevision = pl_version.revision;
+        PlError error = pl_commit(pl_field(payload,"config"),epoch,expected,&reconnectOnly);
         if (error != PL_OK) return pl_error(error);
-        remote_changed();
+        if (reconnectOnly) remote_reconnect_changed(previousRevision);
+        else remote_changed();
         pl_ble_policy(pl_core.config.reconnect);
+        if (reconnectOnly) {
+            *result = pl_snapshot();
+            return NULL;
+        }
         quietUntil=0;
         memset(dueSensor,0,sizeof dueSensor);
         memset(converting,0,sizeof converting);
@@ -1140,6 +1185,7 @@ void app_main(void) {
             release_onboard_led();
             ledUntil = 0;
         }
+        onboard_status_tick(now,ledUntil != 0);
         touch_tick(now);
         PlMessage message;
         if (xQueueReceive(pl_requests,&message,0) == pdTRUE) {
