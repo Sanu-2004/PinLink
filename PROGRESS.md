@@ -401,3 +401,10 @@ c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-
 - [x] Installed the APK through ADB. PinLink was absent for the active Android user, so this was a fresh installation. Verified the ESP32 partition table and previous application, backed up and verified NVS locally, then flashed and verified only the application partition.
 - [x] The installed app showed “Connection verified and synchronized” after a normal BLE connection to the updated board.
 - [ ] Physical timed-output expiry after disconnect was not tested. No GPIO actuation was requested during deployment.
+
+### Subsequent BLE pairing investigation
+
+- [x] ADB confirmed Bluetooth enabled and PinLink installed. The app reported pairing timeout, and serial reported link security failure before authentication.
+- [x] With explicit authorization, tried temporary owner-only bond repair, including clearing the stored owner's BLE bond. Ownership and configuration were retained. Pairing still failed.
+- [x] Restored the 2.0.3 production application. The first flash attempt lost serial communication; the retry at 115200 baud completed with the image hash verified. No other partition was flashed.
+- [ ] Connection remains unverified after repair. The next supported step is a physical GPIO27 pairing window and acceptance of the Android pairing prompt. Do not treat this as resolved.
