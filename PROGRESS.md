@@ -408,3 +408,4 @@ c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-
 - [x] With explicit authorization, tried temporary owner-only bond repair, including clearing the stored owner's BLE bond. Ownership and configuration were retained. Pairing still failed.
 - [x] Restored the 2.0.3 production application. The first flash attempt lost serial communication; the retry at 115200 baud completed with the image hash verified. No other partition was flashed.
 - [ ] Connection remains unverified after repair. The next supported step is a physical GPIO27 pairing window and acceptance of the Android pairing prompt. Do not treat this as resolved.
+- [x] Withdrew the affected v2.0.3 GitHub release to draft. Its tag and assets remain available to maintainers. No replacement release has been published because no corrected build has passed pairing verification.
