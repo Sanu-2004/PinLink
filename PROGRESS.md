@@ -394,3 +394,10 @@ c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-
 - [x] Flutter analysis and all 43 tests passed. The first widget test run exposed undisposed test timers; corrected the test cleanup and reran successfully. Firmware host checks passed with simulated GPIO and NVS, including disconnect expiry, reconnect and paused/timed-LOW behavior.
 - [x] PlatformIO target build passed with 103,020 / 327,680 bytes static RAM and 1,338,890 / 2,097,152 bytes flash. Android release assembled successfully with offline Gradle and was signed with the existing local development certificate. Local artifacts and checksums are in `artifacts/phase2-2.0.3/`.
 - [ ] The new firmware and APK have not been installed on the connected devices. Physical countdown expiry and Bluetooth loss remain unverified. Flashing and rebooting can interrupt active outputs.
+
+### 2.0.3 deployment
+
+- [x] Published the [2.0.3 release](https://github.com/Sanu-2004/PinLink/releases/tag/v2.0.3) with firmware, bootloader, partition table, locally signed APK and checksums.
+- [x] Installed the APK through ADB. PinLink was absent for the active Android user, so this was a fresh installation. Verified the ESP32 partition table and previous application, backed up and verified NVS locally, then flashed and verified only the application partition.
+- [x] The installed app showed “Connection verified and synchronized” after a normal BLE connection to the updated board.
+- [ ] Physical timed-output expiry after disconnect was not tested. No GPIO actuation was requested during deployment.
