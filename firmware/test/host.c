@@ -514,7 +514,28 @@ int main(void) {
     pl_tick(c,1599); assert(levels[23]);
     pl_tick(c,1600); assert(!levels[23]);
     assert(pl_countdown(c,23,1,500,TIMER_RESTART,1700)==PL_OK);
-    pl_connect(c,false,1750); assert(!levels[23] && !c->outputs[23].timed);
+    pl_connect(c,false,1750);
+    assert(levels[23] && c->outputs[23].timed);
+    pl_tick(c,2199); assert(levels[23]);
+    pl_tick(c,2200); assert(!levels[23] && !c->outputs[23].timed);
+    // Reconnection does not restart the deadline.
+    pl_connect(c,true,2300);
+    assert(pl_countdown(c,23,1,500,TIMER_RESTART,2400)==PL_OK);
+    pl_connect(c,false,2450);
+    pl_connect(c,true,2600);
+    pl_tick(c,2899); assert(levels[23]);
+    pl_tick(c,2900); assert(!levels[23]);
+    // A paused timer is cancelled safely on disconnect.
+    assert(pl_countdown(c,23,1,500,TIMER_RESTART,3000)==PL_OK);
+    assert(pl_countdown(c,23,1,0,TIMER_PAUSE,3100)==PL_OK);
+    pl_connect(c,false,3200); assert(!levels[23] && !c->outputs[23].timed);
+    // A timed LOW must never restore HIGH after a disconnect.
+    pl_connect(c,true,3300);
+    PlAction high=set(23,1);
+    assert(pl_manual(c,&high,3400)==PL_OK);
+    assert(pl_countdown(c,23,0,500,TIMER_RESTART,3500)==PL_OK);
+    pl_connect(c,false,3600);
+    pl_tick(c,4000); assert(!levels[23] && !c->outputs[23].timed);
     init();
     cfg.rtc=1; cfg.busKhz=400; cfg.sda=18; cfg.scl=22;
     assert(pl_validate(&cfg,c->caps)==PL_OK);

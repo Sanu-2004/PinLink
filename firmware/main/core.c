@@ -388,6 +388,13 @@ void pl_connect(PlCore *core, bool connected, uint64_t now) {
         PlOutput *out = &core->outputs[pin];
         const bool wasOverridden = out->overrideUntil != 0;
         out->overrideUntil = 0;
+        // A running timed HIGH is explicitly bounded and restores LOW on the
+        // device. Keep its monotonic deadline across a phone disconnect.
+        // Paused timers, timed LOW and manual overrides still go safe.
+        const bool autonomousCountdown = out->timed && out->timedValue == 1 &&
+            !out->pausedMs && out->pulseUntil > now && !wasOverridden &&
+            core->config.pins[pin].mode == OUTPUT && core->config.pins[pin].safe == 0;
+        if (autonomousCountdown) continue;
         if (out->timed || core->config.pins[pin].disconnect != HOLD || wasOverridden ||
             (out->pulseUntil && out->fromBle)) pl_safe(core, pin);
     }

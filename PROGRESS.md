@@ -386,3 +386,11 @@ c47ae572236259456d235493ac9a2ed99b73b4d34cfa65ff372d8f73fa3eb23a  pinlink-2.0.0-
 - [x] Flashed only the application partition and verified the esptool hash. The final clean rebuild matched the flashed production image by SHA-256. ADB showed verified and synchronized after the production flash. In a subsequent serial reboot test, one cycle showed offline followed by verified UI without a tap in 5.5 seconds. The other cycle did not observe offline and is inconclusive.
 - [x] Local artifacts are in `artifacts/phase2-2.0.2-reconnect-led/` with checksums. The APK uses the existing local development signing key.
 - [ ] GPIO2 LED polarity and visible patterns were not visually verified. Telegram permission continuity and loaded output behavior were not physically verified in this session. Review remote permissions in the app if storage failed during the reconnect setting change.
+
+## 2.0.3 autonomous countdowns
+
+- [x] Running timed HIGH keeps its monotonic deadline on the ESP32 across BLE disconnects and reconnects. Paused timers, timed LOW and manual overrides still go safe on disconnect. Faults, maximum ON limits and newer commands may end a countdown early. Reboot clears running timers.
+- [x] Added named countdown presets in Controls. Presets are saved in the phone's local device record, scoped to a controller and GPIO. Select a name to start HIGH then LOW. Edit or delete through Save / manage countdowns. Older firmware is identified in the UI as stopping on disconnect.
+- [x] Flutter analysis and all 43 tests passed. The first widget test run exposed undisposed test timers; corrected the test cleanup and reran successfully. Firmware host checks passed with simulated GPIO and NVS, including disconnect expiry, reconnect and paused/timed-LOW behavior.
+- [x] PlatformIO target build passed with 103,020 / 327,680 bytes static RAM and 1,338,890 / 2,097,152 bytes flash. Android release assembled successfully with offline Gradle and was signed with the existing local development certificate. Local artifacts and checksums are in `artifacts/phase2-2.0.3/`.
+- [ ] The new firmware and APK have not been installed on the connected devices. Physical countdown expiry and Bluetooth loss remain unverified. Flashing and rebooting can interrupt active outputs.

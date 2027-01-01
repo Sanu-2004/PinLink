@@ -1,4 +1,5 @@
 import 'duration_input.dart';
+import 'countdown_editor.dart';
 import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'sensors.dart';
@@ -409,16 +410,48 @@ class _ControlTileState extends State<_ControlTile> {
                   Text(
                     "${live!['paused'] == true ? 'Paused' : 'Remaining'} - ${((live['remainingMs'] as int) / 1000).ceil()} s",
                   ),
+                Text(
+                  c.manifest?.raw['countdownOffline'] == true
+                      ? 'Timed HIGH continues on the controller when disconnected.'
+                      : 'This firmware stops countdowns on disconnect.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
                 PopupMenuButton<String>(
                   enabled: enabled,
                   tooltip: 'Countdown actions',
                   onSelected: (policy) async {
+                    final device = c.deviceId;
+                    if (policy == 'presets' || policy.startsWith('preset:')) {
+                      final presets = c.countdownsFor(pin);
+                      final index = policy.startsWith('preset:')
+                          ? int.tryParse(policy.substring(7))
+                          : null;
+                      final preset = policy == 'presets'
+                          ? await showCountdownPresets(context, c, pin)
+                          : index != null &&
+                                index >= 0 &&
+                                index < presets.length
+                          ? presets[index]
+                          : null;
+                      if (preset != null &&
+                          context.mounted &&
+                          c.deviceId == device &&
+                          c.liveFresh) {
+                        await send('countdown', {
+                          'pin': pin,
+                          'durationMs': preset.durationMs,
+                          'value': 1,
+                          'policy': 'restart',
+                        });
+                      }
+                      return;
+                    }
                     final timedValue = policy == 'off'
                         ? 0
                         : policy == 'extend'
                         ? (live?['timedValue'] ?? 1)
                         : 1;
-                    int seconds = 0;
+                    int durationMs = 0;
                     if ([
                       'restart',
                       'extend',
@@ -430,28 +463,44 @@ class _ControlTileState extends State<_ControlTile> {
                         policy == 'off'
                             ? 'Return to prior state after LOW'
                             : 'Timed HIGH then LOW',
-                        'Seconds (1 to 3600) or 2min 30s',
-                        initial: '10',
+                        'Duration, e.g. 500ms or 2min 30s (bare numbers in ms)',
+                        initial: '10s',
                       );
                       if (text == null || !context.mounted) return;
-                      seconds = parseDurationInput(text, TimeUnit.s) ?? 0;
-                      if (seconds < 1 || seconds > 3600) {
+                      durationMs = parseDurationInput(text, TimeUnit.ms) ?? 0;
+                      if (durationMs < 1 || durationMs > 3600000) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Enter 1 to 3600 whole seconds.'),
+                            content: Text('Enter a duration from 1ms to 1hr.'),
                           ),
                         );
                         return;
                       }
                     }
+                    if (!context.mounted ||
+                        c.deviceId != device ||
+                        !c.liveFresh) {
+                      return;
+                    }
                     await send('countdown', {
                       'pin': pin,
-                      'durationMs': seconds * 1000,
+                      'durationMs': durationMs,
                       'value': timedValue,
                       'policy': policy == 'off' ? 'restart' : policy,
                     });
                   },
                   itemBuilder: (_) => [
+                    for (final entry in c.countdownsFor(pin).indexed)
+                      PopupMenuItem(
+                        value: 'preset:${entry.$1}',
+                        child: Text(
+                          '${entry.$2.name} · ${durationLabel(entry.$2.durationMs)}',
+                        ),
+                      ),
+                    const PopupMenuItem(
+                      value: 'presets',
+                      child: Text('Save / manage countdowns'),
+                    ),
                     const PopupMenuItem(
                       value: 'restart',
                       child: Text('Timed HIGH - restart'),

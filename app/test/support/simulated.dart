@@ -13,6 +13,8 @@ final testManifest = <String, dynamic>{
   'board': 'Simulated',
   'scheduleVersion': 1,
   'clockVersion': 1,
+  'countdownVersion': 1,
+  'countdownOffline': true,
   'pairingReset': true,
   'maxRules': 32,
   'maxActions': 8,
@@ -74,6 +76,7 @@ class SimulatedBoard implements BleTransport {
   String epoch = epoch1;
   int revision = 0;
   int output = 0, connects = 0, commandsApplied = 0, pendingRule = 0;
+  Json? lastCountdown;
   bool corrupt = false,
       badProof = false,
       dropAck = false,
@@ -356,6 +359,11 @@ class _SimulatedLink implements WireLink {
         }
         if (!board.dropAck) success(board.snapshot);
       case 'set_output':
+        board.commandsApplied++;
+        board.output = payload['value'] as int;
+        success(board.state);
+      case 'countdown':
+        board.lastCountdown = copy(payload);
         board.commandsApplied++;
         board.output = payload['value'] as int;
         success(board.state);

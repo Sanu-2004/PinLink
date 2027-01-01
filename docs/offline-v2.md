@@ -55,11 +55,19 @@ roughly 30-second intervals and 100 rule events for the current boot in
 the local device record. Phone receipt time is distinct from controller
 time. Traces restart on reconnect, invalid data or a telemetry gap.
 A toggle with safe LOW has countdown actions for one timer per pin.
+Choose **Countdown actions → Save / manage countdowns** to name and save
+durations on this phone. Select a saved name from the same menu to start it.
+Presets are scoped to the controller and GPIO and remain available after
+restarting the app. They are not transferred to other phones.
 Pause drives LOW, resume uses remaining time, cancel drives LOW. Timed LOW
 can restore a previously commanded HIGH. New commands invalidate old
 restoration. The continuous ON deadline is independent of restart and
-extension. Expiry inhibits automation in that evaluation cycle. Manual
-timers stop on disconnect. A safe shutdown can override minimum relay
+extension. Expiry inhibits automation in that evaluation cycle. A running
+timed HIGH continues on the ESP32 after the phone disconnects and returns
+LOW at its deadline. Paused timers, timed LOW and manual overrides go safe
+on disconnect. Faults, maximum-ON limits and newer commands can end a
+countdown early. Power loss or reboot clears the running timer and uses the
+configured safe startup behavior. A safe shutdown can override minimum relay
 intervals. A relay must have an independent maximum ON duration.
 
 ## Electrical checklist

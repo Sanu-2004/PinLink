@@ -146,6 +146,11 @@ Time and schedule extensions are owner authenticated.
   restart, extend or ignore. For pause, resume or cancel supply pin and
   policy. One countdown per pin. State reports remainingMs, paused,
   timedValue and optional independent offInMs. A write ACK is insufficient.
+  Firmware advertising countdownOffline=true keeps a running timed HIGH
+  until its monotonic deadline across BLE disconnects, subject to safety
+  limits and newer commands. Timed LOW, paused timers and manual overrides
+  go safe on disconnect. Running timers do not survive reboot. Saved
+  countdown names and durations are app-local preferences.
 - Root WHEN test interval uses seconds 1..65535, startMinute and endMinute
   (equal disables gating). Calendar uses test calendar, minute 0..1439,
   days 1..127 with Sunday bit 0, and date zero for recurrence. A one-shot

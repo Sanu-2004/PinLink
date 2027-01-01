@@ -369,6 +369,7 @@ static cJSON *caps_json(void) {
     cJSON_AddNumberToObject(out,"remoteVersion",1);
     cJSON_AddNumberToObject(out,"scheduleVersion",1);
     cJSON_AddNumberToObject(out,"countdownVersion",1);
+    cJSON_AddBoolToObject(out,"countdownOffline",true);
     cJSON *drivers = cJSON_AddObjectToObject(out,"drivers");
     const char *modes[] = {"unused","input","output","adc","pwm"};
     for (unsigned i=1;i<DRIVER_COUNT;i++) {
@@ -964,7 +965,7 @@ static const char *command(const char *op, const cJSON *payload, cJSON **result,
         historySent = pl_core.historySeq;
     } else if (!strcmp(op,"get_info")) {
         *result = cJSON_CreateObject();
-        cJSON_AddStringToObject(*result,"firmware","2.0.2");
+        cJSON_AddStringToObject(*result,"firmware","2.0.3");
         cJSON_AddNumberToObject(*result,"heapFree",heap_caps_get_free_size(MALLOC_CAP_8BIT));
         cJSON_AddNumberToObject(*result,"largestBlock",heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         cJSON_AddNumberToObject(*result,"dispatchStackFreeMin",uxTaskGetStackHighWaterMark(NULL));

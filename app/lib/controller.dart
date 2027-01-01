@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'background_connection.dart';
 import 'ble.dart';
+import 'countdown.dart';
 import 'model.dart';
 import 'storage.dart';
 import 'wire.dart';
@@ -58,6 +59,7 @@ class Controller extends ChangeNotifier {
     );
   List<Json> saved = [];
   List<Json> layout = [];
+  List<CountdownPreset> countdownPresets = [];
   int defaultSafe = 0;
   List<Json> history = [];
   List<Json> measurementLog = [];
@@ -261,6 +263,7 @@ class Controller extends ChangeNotifier {
     platformId = record['platform'] as String?;
     name = record['name'] as String?;
     layout = objects(record['layout'] ?? []);
+    countdownPresets = readCountdownPresets(record['countdownPresets']);
     defaultSafe = record['defaultSafe'] == -1 ? -1 : 0;
     draft = record['draft'] as Json?;
     _draftEpoch = record['draftEpoch'] as String?;
@@ -772,6 +775,31 @@ class Controller extends ChangeNotifier {
     layout = next.map(copy).toList();
     notifyListeners();
     await storage.save(id, {'layout': layout});
+  }
+
+  List<CountdownPreset> countdownsFor(int pin) =>
+      countdownPresets.where((p) => p.pin == pin).toList();
+
+  Future<void> saveCountdowns(
+    String expectedDevice,
+    int pin,
+    List<CountdownPreset> presets,
+  ) async {
+    if (deviceId != expectedDevice) {
+      throw StateError('The selected controller changed.');
+    }
+    final next = [...countdownPresets.where((p) => p.pin != pin), ...presets];
+    final encoded = next.map((p) => p.toJson()).toList();
+    if (presets.any((p) => p.pin != pin || !p.valid) ||
+        readCountdownPresets(encoded).length != next.length) {
+      throw const FormatException(
+        'Use unique names and valid durations. Limits are 16 per pin and 128 total.',
+      );
+    }
+    await storage.save(expectedDevice, {'countdownPresets': encoded});
+    if (deviceId != expectedDevice) return;
+    countdownPresets = next;
+    notifyListeners();
   }
 
   Future<void> setDefaultSafe(int value) async {

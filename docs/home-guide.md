@@ -130,7 +130,14 @@ Open **Controls → Add widget**. Pick a widget, compatible pin and label. Choos
 
 The widget menu offers **Edit**, **Repair binding**, **Move up** or **Delete** as appropriate. Repair after removing or changing a pin. Deleting a widget leaves its hardware configuration and rules intact. A pending command is awaiting the controller. On stale data reconnect before deciding whether to retry. Never blindly repeat a pulse.
 
-**Countdown actions** use whole seconds up to one hour where offered. **Timed HIGH – restart** replaces the running interval. **Timed HIGH if idle** leaves an existing one alone. **Extend** adds time. **Pause at LOW** deactivates while preserving remaining time. **Resume** continues. **Cancel and set LOW** stops it. **Timed LOW then restore HIGH** is offered for eligible HIGH outputs without an active timer, excluding relays. Check maximum ON and disconnect policies independently.
+**Countdown actions** accept durations from 1ms to one hour where offered. **Timed HIGH – restart** replaces the running interval. **Timed HIGH if idle** leaves an existing one alone. **Extend** adds time. **Pause at LOW** deactivates while preserving remaining time. **Resume** continues. **Cancel and set LOW** stops it. **Timed LOW then restore HIGH** is offered for eligible HIGH outputs without an active timer, excluding relays. Check maximum ON and disconnect policies independently.
+
+With firmware 2.0.3, a running timed HIGH continues after Bluetooth
+disconnects and goes LOW when the timer expires. Safety limits and newer
+commands can stop it earlier. Reboot clears the timer. For a reusable duration,
+open **Controls → Countdown actions → Save / manage countdowns**, add a name
+and duration such as `20min`, then select that name from the countdown menu
+to start the pin. Presets are saved on that phone for that controller and pin.
 
 **Automation owns this output** means an enabled rule targets it. Use **Timed manual override** for a short, deliberate test. This can cancel queued work for that output. End the override or let it expire and create a fresh trigger. Do not expect a cancelled action to resume.
 
